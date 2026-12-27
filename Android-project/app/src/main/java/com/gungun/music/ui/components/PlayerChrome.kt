@@ -43,9 +43,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gungun.music.R
 import com.gungun.music.domain.model.PlaybackState
 import com.gungun.music.ui.theme.GungunGlassStyle
 import com.gungun.music.ui.theme.GungunRadii
@@ -54,13 +57,13 @@ import com.gungun.music.ui.theme.GungunTheme
 
 enum class GungunTab(
     val route: String,
-    val label: String,
+    @param:StringRes val labelRes: Int,
     val icon: ImageVector
 ) {
-    EXPLORE("explore", "Explore", Icons.Rounded.Explore),
-    SEARCH("search", "Search", Icons.Rounded.Search),
-    SETTINGS("settings", "Settings", Icons.Rounded.Settings),
-    ACCOUNT("account", "Account", Icons.Rounded.Person)
+    EXPLORE("explore", R.string.tab_explore, Icons.Rounded.Explore),
+    SEARCH("search", R.string.tab_search, Icons.Rounded.Search),
+    SETTINGS("settings", R.string.tab_settings, Icons.Rounded.Settings),
+    ACCOUNT("account", R.string.tab_account, Icons.Rounded.Person)
 }
 
 @Composable
@@ -346,15 +349,16 @@ fun GungunBottomNavBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
+                    val tabLabel = stringResource(tab.labelRes)
                     Icon(
                         imageVector = tab.icon,
-                        contentDescription = tab.label,
+                        contentDescription = null,
                         tint = tint,
                         modifier = Modifier.size((22 * activeScale).dp)
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = tab.label,
+                        text = tabLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = tint,
                         maxLines = 1

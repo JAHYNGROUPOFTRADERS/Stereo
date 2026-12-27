@@ -89,13 +89,11 @@ import com.gungun.music.ui.theme.GungunRadii
 import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
 
-private const val SOURCE_RELEASE_BASE =
-    "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases/latest/download"
-private const val DOWNLOAD_SOURCE_URL = "$SOURCE_RELEASE_BASE/download-source.eapk"
-private const val YOUTUBE_SOURCE_URL = "$SOURCE_RELEASE_BASE/youtube-source.eapk"
-private const val JIOSAAVN_SOURCE_URL = "$SOURCE_RELEASE_BASE/jiosaavn-source.eapk"
-private const val SPOTIFY_SOURCE_URL = "$SOURCE_RELEASE_BASE/spotify-source.eapk"
-private const val SOURCE_REPO_DISPLAY = "github.com/JAHYNGROUPOFTRADERS/Gungun-Sources"
+private const val DOWNLOAD_SOURCE_URL = com.gungun.music.data.extension.StereoSources.DOWNLOAD_SOURCE_URL
+private const val YOUTUBE_SOURCE_URL = com.gungun.music.data.extension.StereoSources.YOUTUBE_SOURCE_URL
+private const val JIOSAAVN_SOURCE_URL = com.gungun.music.data.extension.StereoSources.JIOSAAVN_SOURCE_URL
+private const val SPOTIFY_SOURCE_URL = com.gungun.music.data.extension.StereoSources.SPOTIFY_SOURCE_URL
+private const val SOURCE_REPO_DISPLAY = com.gungun.music.data.extension.StereoSources.REPO_DISPLAY
 
 private enum class YtFilterChip(val label: String) {
     ALL("All"),
@@ -166,29 +164,78 @@ fun ExploreScreen(
         )
     }
 
-    // Short consent before loading a source package.
-    onlineState.pendingInstall?.let {
+    // Verified security & permission consent dialog before loading any extension package.
+    onlineState.pendingInstall?.let { pending ->
+        val statusLabel = when (pending.signatureStatus) {
+            com.gungun.music.data.security.ExtensionSignatureStatus.TRUSTED_PINNED -> "Verified & Pinned Signer"
+            com.gungun.music.data.security.ExtensionSignatureStatus.VALID_UNTRUSTED -> "Valid Signature (Untrusted Publisher)"
+            com.gungun.music.data.security.ExtensionSignatureStatus.UNSIGNED -> "Unsigned Package"
+            com.gungun.music.data.security.ExtensionSignatureStatus.INVALID_SIGNATURE -> "Invalid Signature (Blocked)"
+        }
+        val statusColor = when (pending.signatureStatus) {
+            com.gungun.music.data.security.ExtensionSignatureStatus.TRUSTED_PINNED -> palette.success
+            com.gungun.music.data.security.ExtensionSignatureStatus.VALID_UNTRUSTED,
+            com.gungun.music.data.security.ExtensionSignatureStatus.UNSIGNED -> palette.warning
+            com.gungun.music.data.security.ExtensionSignatureStatus.INVALID_SIGNATURE -> palette.error
+        }
         AlertDialog(
             onDismissRequest = onCancelPendingInstall,
             containerColor = palette.surfaceCard,
-                    shape = RoundedCornerShape(GungunRadii.xl),
+            shape = RoundedCornerShape(GungunRadii.xl),
             title = {
                 Text(
-                    text = "Add source",
+                    text = if (pending.isUpdate) "Update ${pending.name}" else "Install ${pending.name}",
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.primaryText
                 )
             },
             text = {
-                Text(
-                    text = "Stereo will load this source to bring online music. Only add sources you trust.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondaryText
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "$statusLabel · v${pending.version} · ${pending.formatLabel}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = statusColor
+                    )
+                    pending.trustWarning?.let { warning ->
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.warning
+                        )
+                    }
+                    pending.signerDn?.let { dn ->
+                        Text(
+                            text = "Signer: $dn",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    pending.signerSha256?.let { fp ->
+                        Text(
+                            text = "Signer SHA-256: ${fp.take(16)}…${fp.takeLast(8)}",
+                            style = GungunMonoStyle,
+                            color = palette.secondaryText
+                        )
+                    }
+                    Text(
+                        text = "Package SHA-256: ${pending.sha256Hex.take(16)}…${pending.sha256Hex.takeLast(8)}",
+                        style = GungunMonoStyle,
+                        color = palette.secondaryText
+                    )
+                    if (pending.disclosedPermissions.isNotEmpty()) {
+                        Text(
+                            text = "Capabilities:\n" + pending.disclosedPermissions.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = onConfirmPendingInstall) {
-                    Text("Install", color = palette.accent)
+                    Text(if (pending.isUpdate) "Update" else "Install", color = palette.accent)
                 }
             },
             dismissButton = {

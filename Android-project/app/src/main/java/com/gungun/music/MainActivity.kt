@@ -166,6 +166,19 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
         }
     }
 
+    val diagnosticsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val report = viewModel.buildDiagnosticsJson()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(report.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
     fun requestPermissions() {
         val perms = buildList {
             add(audioPermission)
@@ -297,10 +310,12 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             onSetKeepScreenOn = viewModel::setKeepScreenOn,
                             onSetDynamicAlbumTint = viewModel::setDynamicAlbumTint,
                             onSetGaplessPlayback = viewModel::setGaplessPlayback,
+                            onSetCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                             onScanLibrary = { if (hasAudioPermission) viewModel.scanLocalMusic() else requestPermissions() },
                             onClearHistory = viewModel::clearListeningHistory,
                             onOpenSmartShuffle = { navController.navigate("smart_shuffle") },
                             onOpenLicenses = { navController.navigate("open_source_licenses") },
+                            onExportDiagnostics = { diagnosticsLauncher.launch("stereo-diagnostics.json") },
                             contentPadding = PaddingValues(bottom = contentBottomPadding)
                         )
                     }

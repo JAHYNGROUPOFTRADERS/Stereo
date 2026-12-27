@@ -20,6 +20,8 @@ import com.gungun.music.domain.model.RepeatMode
 import com.gungun.music.domain.model.ShuffleMode
 import com.gungun.music.domain.model.StreamingResolver
 import com.gungun.music.domain.model.Track
+import com.gungun.music.domain.playback.PlaybackTransitionLogic
+import com.gungun.music.domain.playback.TransitionDecision
 import com.gungun.music.domain.shuffle.ShuffleConfig
 import com.gungun.music.domain.shuffle.ShuffleTrack
 import com.gungun.music.domain.shuffle.SmartShuffleEngine
@@ -49,6 +51,11 @@ class GungunPlayerManager(
     private var sleepTimerJob: Job? = null
     private var resolveJob: Job? = null
     private var prefetchJob: Job? = null
+    private var fadeJob: Job? = null
+    private var gaplessPauseJob: Job? = null
+    private var gaplessEnabled: Boolean = true
+    private var crossfadeSeconds: Int = 0
+    private var crossfadeTriggeredForTrackId: String? = null
     private var playTapStartMs: Long = 0L
     private var awaitingFirstReady: Boolean = false
 
@@ -72,6 +79,9 @@ class GungunPlayerManager(
                 }
             } else {
                 stopProgressLoop()
+                fadeJob?.cancel()
+                fadeJob = null
+                controller?.volume = 1.0f
                 syncSnapshot()
             }
         }
@@ -80,8 +90,7 @@ class GungunPlayerManager(
             if (playbackState == Player.STATE_READY && awaitingFirstReady) {
                 awaitingFirstReady = false
                 val elapsed = SystemClock.elapsedRealtime() - playTapStartMs
-                val title = _state.value.currentTrack?.title ?: "?"
-                Log.d("GungunPerf", "tap -> STATE_READY took $elapsed ms for \"$title\"")
+                Log.d("GungunPerf", "tap -> STATE_READY took $elapsed ms")
             }
             _state.update {
                 it.copy(
@@ -89,20 +98,44 @@ class GungunPlayerManager(
                     errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage
                 )
             }
-            if (playbackState == Player.STATE_ENDED) {
-                val nextIdx = _state.value.currentIndex + 1
-                if (nextIdx in _state.value.queue.indices) {
-                    playQueueIndex(nextIdx)
-                }
+            val mc = controller
+            val queue = _state.value.queue
+            val usesNativeLocalQueue = PlaybackTransitionLogic.canUseNativeQueue(queue.any { it.isOnline })
+            if (playbackState == Player.STATE_ENDED && !usesNativeLocalQueue) {
+                handleTrackBoundaryTransition()
             }
             syncSnapshot()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            crossfadeTriggeredForTrackId = null
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                 val prev = _state.value.currentTrack
                 if (prev != null && !prev.isOnline && _state.value.positionMs < 15_000L && _state.value.durationMs > 30_000L) {
                     scope.launch { repository.recordSkip(prev.id) }
+                }
+            }
+            val mc = controller
+            val queue = _state.value.queue
+            if (mc != null && PlaybackTransitionLogic.canUseNativeQueue(queue.any { it.isOnline })) {
+                val newIdx = mc.currentMediaItemIndex
+                if (newIdx in queue.indices) {
+                    val newTrack = queue[newIdx]
+                    _state.update {
+                        it.copy(
+                            currentIndex = newIdx,
+                            currentTrack = newTrack,
+                            positionMs = mc.currentPosition.coerceAtLeast(0L),
+                            durationMs = mc.duration.takeIf { d -> d > 0L } ?: newTrack.durationMs
+                        )
+                    }
+                    if (newTrack.id != lastRecordedPlayTrackId && !newTrack.isOnline) {
+                        lastRecordedPlayTrackId = newTrack.id
+                        scope.launch { repository.recordPlay(newTrack.id) }
+                    }
+                }
+                if (!gaplessEnabled && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    handleNonGaplessNativeBoundary()
                 }
             }
             syncSnapshot()
@@ -114,14 +147,13 @@ class GungunPlayerManager(
             val httpCode = (cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
             Log.e(
                 "GungunPlayer",
-                "Playback error code=${error.errorCodeName} http=$httpCode track=\"${cur?.title}\" ext=${cur?.extensionId} msg=${error.message}",
-                error
+                "Playback error code=${error.errorCodeName} http=$httpCode ext=${cur?.extensionId}"
             )
             // On online stream error (e.g., expired YouTube URL / 403), clear cache and retry once with a fresh resolve
             if (cur?.isOnline == true && cur.id != lastRetriedOnlineTrackId && streamingResolver != null) {
                 lastRetriedOnlineTrackId = cur.id
                 (streamingResolver as? com.gungun.music.data.extension.ExtensionManager)?.invalidateStreamCache(cur)
-                Log.w("GungunPlayer", "Retrying online track \"${cur.title}\" with fresh stream URL...")
+                Log.w("GungunPlayer", "Retrying online track with fresh stream URL...")
                 playQueueIndex(_state.value.currentIndex)
                 return
             }
@@ -154,6 +186,7 @@ class GungunPlayerManager(
                 runCatching {
                     val mc = future.get()
                     controller = mc
+                    mc.volume = 1.0f
                     mc.addListener(playerListener)
                     syncSnapshot()
                     if (mc.isPlaying) startProgressLoop()
@@ -257,7 +290,7 @@ class GungunPlayerManager(
                         val resolveMs = SystemClock.elapsedRealtime() - playTapStartMs
                         Log.d(
                             "GungunPerf",
-                            "resolveStream took $resolveMs ms (headers=${result.data.headers.size}) for \"${track.title}\""
+                            "resolveStream took $resolveMs ms (headers=${result.data.headers.size})"
                         )
                         GungunPlaybackService.putStreamHeaders(result.data.url, result.data.headers)
                         val mc = controller
@@ -300,7 +333,7 @@ class GungunPlayerManager(
                 when (val res = resolver.resolveStream(nextTrack)) {
                     is OnlineResult.Success -> {
                         GungunPlaybackService.putStreamHeaders(res.data.url, res.data.headers)
-                        Log.d("GungunPerf", "prefetched next track \"${nextTrack.title}\"")
+                        Log.d("GungunPerf", "prefetched next track")
                     }
                     is OnlineResult.Error -> Unit
                 }
@@ -324,8 +357,129 @@ class GungunPlayerManager(
         }
     }
 
+    fun setGaplessPlayback(enabled: Boolean) {
+        gaplessEnabled = enabled
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        val clamped = PlaybackTransitionLogic.clampCrossfadeSeconds(seconds)
+        crossfadeSeconds = clamped
+        if (clamped == 0) {
+            cancelActiveFade()
+        }
+    }
+
+    private fun handleNonGaplessNativeBoundary() {
+        val mc = controller ?: return
+        gaplessPauseJob?.cancel()
+        gaplessPauseJob = scope.launch {
+            mc.pause()
+            delay(PlaybackTransitionLogic.NON_GAPLESS_BOUNDARY_PAUSE_MS)
+            if (_state.value.currentTrack != null) {
+                mc.play()
+            }
+        }
+    }
+
+    private fun handleTrackBoundaryTransition() {
+        val decision = PlaybackTransitionLogic.resolveTransition(
+            currentIndex = _state.value.currentIndex,
+            queueSize = _state.value.queue.size,
+            repeatMode = _state.value.repeatMode,
+            gaplessEnabled = gaplessEnabled
+        )
+        when (decision) {
+            TransitionDecision.StayOnCurrentRepeatOne -> playQueueIndex(_state.value.currentIndex)
+            is TransitionDecision.AdvanceToIndex -> {
+                if (decision.gapless) {
+                    playQueueIndex(decision.nextIndex)
+                } else {
+                    gaplessPauseJob?.cancel()
+                    gaplessPauseJob = scope.launch {
+                        delay(PlaybackTransitionLogic.NON_GAPLESS_BOUNDARY_PAUSE_MS)
+                        playQueueIndex(decision.nextIndex)
+                    }
+                }
+            }
+            TransitionDecision.StopAtEndOfQueue -> Unit
+        }
+    }
+
+    private fun maybeTriggerCrossfade(positionMs: Long, durationMs: Long) {
+        val cur = _state.value.currentTrack ?: return
+        if (fadeJob?.isActive == true || crossfadeTriggeredForTrackId == cur.id) return
+        val decision = PlaybackTransitionLogic.resolveTransition(
+            currentIndex = _state.value.currentIndex,
+            queueSize = _state.value.queue.size,
+            repeatMode = _state.value.repeatMode,
+            gaplessEnabled = gaplessEnabled
+        )
+        val hasNext = decision is TransitionDecision.AdvanceToIndex
+        val plan = PlaybackTransitionLogic.computeCrossfadePlan(
+            crossfadeSeconds = crossfadeSeconds,
+            durationMs = durationMs,
+            hasNextTrack = hasNext,
+            repeatMode = _state.value.repeatMode
+        )
+        if (!plan.enabled || positionMs < plan.triggerAtMs) return
+        val nextIndex = (decision as TransitionDecision.AdvanceToIndex).nextIndex
+        crossfadeTriggeredForTrackId = cur.id
+        runCrossfadeTransition(nextIndex, plan.fadeDurationMs)
+    }
+
+    private fun runCrossfadeTransition(nextIndex: Int, fadeDurationMs: Long) {
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            val mc = controller ?: return@launch
+            val steps = (fadeDurationMs / 80L).coerceIn(4L, 60L).toInt()
+            val stepDelay = (fadeDurationMs / steps).coerceAtLeast(16L)
+            for (i in 1..steps) {
+                if (!mc.isPlaying) {
+                    mc.volume = 1.0f
+                    return@launch
+                }
+                mc.volume = PlaybackTransitionLogic.computeVolume(i.toFloat() / steps, fadeOut = true)
+                delay(stepDelay)
+            }
+            advanceTrackDuringCrossfade(nextIndex)
+            val fadeInSteps = (fadeDurationMs / 100L).coerceIn(4L, 40L).toInt()
+            val fadeInDelay = (fadeDurationMs / fadeInSteps).coerceAtLeast(16L)
+            for (i in 1..fadeInSteps) {
+                if (!mc.isPlaying) {
+                    mc.volume = 1.0f
+                    return@launch
+                }
+                mc.volume = PlaybackTransitionLogic.computeVolume(i.toFloat() / fadeInSteps, fadeOut = false)
+                delay(fadeInDelay)
+            }
+            mc.volume = 1.0f
+        }
+    }
+
+    private fun advanceTrackDuringCrossfade(index: Int) {
+        val queue = _state.value.queue
+        if (index !in queue.indices) return
+        val mc = controller
+        if (mc != null && PlaybackTransitionLogic.canUseNativeQueue(queue.any { it.isOnline }) && index < mc.mediaItemCount) {
+            mc.seekTo(index, 0L)
+            mc.play()
+        } else {
+            playQueueIndex(index)
+        }
+    }
+
+    private fun cancelActiveFade() {
+        fadeJob?.cancel()
+        fadeJob = null
+        gaplessPauseJob?.cancel()
+        gaplessPauseJob = null
+        controller?.volume = 1.0f
+    }
+
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
+        cancelActiveFade()
+        crossfadeTriggeredForTrackId = null
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
         mc.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
@@ -334,6 +488,8 @@ class GungunPlayerManager(
     fun seekToNext() {
         val queue = _state.value.queue
         if (queue.isEmpty()) return
+        cancelActiveFade()
+        crossfadeTriggeredForTrackId = null
         val prev = _state.value.currentTrack
         if (prev != null && !prev.isOnline && _state.value.positionMs < 20_000L && _state.value.durationMs > 30_000L) {
             scope.launch { repository.recordSkip(prev.id) }
@@ -343,10 +499,18 @@ class GungunPlayerManager(
         } else {
             0
         }
-        playQueueIndex(nextIdx)
+        val mc = controller
+        if (mc != null && PlaybackTransitionLogic.canUseNativeQueue(queue.any { it.isOnline }) && nextIdx < mc.mediaItemCount) {
+            mc.seekTo(nextIdx, 0L)
+            mc.play()
+        } else {
+            playQueueIndex(nextIdx)
+        }
     }
 
     fun seekToPrevious() {
+        cancelActiveFade()
+        crossfadeTriggeredForTrackId = null
         val mc = controller
         if (mc != null && mc.currentPosition > 4_000L) {
             mc.seekTo(0L)
@@ -355,12 +519,26 @@ class GungunPlayerManager(
         }
         val prevIdx = _state.value.currentIndex - 1
         if (prevIdx >= 0) {
-            playQueueIndex(prevIdx)
+            val queue = _state.value.queue
+            if (mc != null && PlaybackTransitionLogic.canUseNativeQueue(queue.any { it.isOnline }) && prevIdx < mc.mediaItemCount) {
+                mc.seekTo(prevIdx, 0L)
+                mc.play()
+            } else {
+                playQueueIndex(prevIdx)
+            }
         }
     }
 
     fun skipToQueueIndex(index: Int) {
-        if (index in _state.value.queue.indices) {
+        val queue = _state.value.queue
+        if (index !in queue.indices) return
+        cancelActiveFade()
+        crossfadeTriggeredForTrackId = null
+        val mc = controller
+        if (mc != null && PlaybackTransitionLogic.canUseNativeQueue(queue.any { it.isOnline }) && index < mc.mediaItemCount) {
+            mc.seekTo(index, 0L)
+            mc.play()
+        } else {
             playQueueIndex(index)
         }
     }
@@ -498,6 +676,8 @@ class GungunPlayerManager(
 
     fun clearQueue() {
         resolveJob?.cancel()
+        cancelActiveFade()
+        crossfadeTriggeredForTrackId = null
         controller?.clearMediaItems()
         _state.update {
             PlaybackState(
@@ -559,12 +739,16 @@ class GungunPlayerManager(
         val mc = controller ?: return
         val cur = _state.value.currentTrack
         val duration = mc.duration.takeIf { it > 0L } ?: cur?.durationMs ?: 0L
+        val pos = mc.currentPosition.coerceAtLeast(0L)
         _state.update {
             it.copy(
                 isPlaying = mc.isPlaying,
-                positionMs = mc.currentPosition.coerceAtLeast(0L),
+                positionMs = pos,
                 durationMs = duration
             )
+        }
+        if (mc.isPlaying && duration > 0L) {
+            maybeTriggerCrossfade(pos, duration)
         }
     }
 
@@ -594,6 +778,7 @@ class GungunPlayerManager(
 
     fun release() {
         resolveJob?.cancel()
+        cancelActiveFade()
         stopProgressLoop()
         sleepTimerJob?.cancel()
         controller?.removeListener(playerListener)

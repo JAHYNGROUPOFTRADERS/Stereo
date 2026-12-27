@@ -17,10 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -88,7 +88,7 @@ fun PlaylistsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    GlassIconButton(Icons.Rounded.ArrowBack, "Back", onClick = { selectedPlaylist = null })
+                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { selectedPlaylist = null })
                     Text(
                         text = detail.name,
                         style = MaterialTheme.typography.titleLarge,
@@ -130,7 +130,7 @@ fun PlaylistsScreen(
 
                 if (tracks.isEmpty()) {
                     EmptyState(
-                        icon = Icons.Rounded.QueueMusic,
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
                         title = "Playlist is empty",
                         message = "Tap the menu icon on any song in Library or Search to add it here.",
                         modifier = Modifier.weight(1f)
@@ -167,14 +167,14 @@ fun PlaylistsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    GlassIconButton(Icons.Rounded.ArrowBack, "Back", onClick = onBack)
+                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = onBack)
                     Text("Playlists", style = MaterialTheme.typography.headlineLarge, color = palette.primaryText)
                     GlassIconButton(Icons.Rounded.Add, "New playlist", onClick = { showCreateDialog = true })
                 }
 
                 if (playlists.isEmpty()) {
                     EmptyState(
-                        icon = Icons.Rounded.QueueMusic,
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
                         title = "No playlists yet",
                         message = "Create your first playlist to organize your favorite moods and albums.",
                         actionLabel = "New Playlist",

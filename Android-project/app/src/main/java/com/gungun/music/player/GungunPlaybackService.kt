@@ -26,18 +26,24 @@ class GungunPlaybackService : MediaSessionService() {
         private val streamHeaders = ConcurrentHashMap<String, Map<String, String>>()
 
         fun putStreamHeaders(url: String, headers: Map<String, String>) {
+            if (!url.startsWith("https://", ignoreCase = true)) return
             // Keep map bounded so memory stays lean across long listening sessions
             if (streamHeaders.size > 64) {
                 streamHeaders.clear()
             }
             val normalized = LinkedHashMap<String, String>()
             headers.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) {
+                if (k.isNotBlank() && v.isNotBlank() &&
+                    !k.contains('\r') && !k.contains('\n') &&
+                    !v.contains('\r') && !v.contains('\n')
+                ) {
                     normalized[k] = v
                 }
             }
-            val lowerUrl = url.lowercase()
-            if (lowerUrl.contains("googlevideo.com") || lowerUrl.contains("youtube.com")) {
+            val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+            val isYouTubeHost = host == "googlevideo.com" || host.endsWith(".googlevideo.com") ||
+                host == "youtube.com" || host.endsWith(".youtube.com")
+            if (isYouTubeHost) {
                 if (normalized.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
                     normalized["User-Agent"] = CHROME_USER_AGENT
                 }
@@ -72,7 +78,7 @@ class GungunPlaybackService : MediaSessionService() {
             .setUserAgent(CHROME_USER_AGENT)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(20_000)
-            .setAllowCrossProtocolRedirects(true)
+            .setAllowCrossProtocolRedirects(false)
 
         val baseDataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(baseDataSourceFactory) { dataSpec: DataSpec ->

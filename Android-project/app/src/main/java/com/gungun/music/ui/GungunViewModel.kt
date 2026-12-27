@@ -163,6 +163,8 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
             preferences.settingsFlow.collect { s ->
                 val prevSource = _onlineState.value.activeSourceId
                 _settingsLoaded.value = true
+                playerManager.setGaplessPlayback(s.gaplessPlayback)
+                playerManager.setCrossfadeSeconds(s.crossfadeSeconds)
                 if (s.activeSourceId != prevSource) {
                     _onlineState.update { it.copy(activeSourceId = s.activeSourceId) }
                     if (_onlineState.value.extensions.isNotEmpty()) {
@@ -836,10 +838,51 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGaplessPlayback(enabled: Boolean) {
+        playerManager.setGaplessPlayback(enabled)
         viewModelScope.launch { preferences.setGaplessPlayback(enabled) }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        playerManager.setCrossfadeSeconds(seconds)
+        viewModelScope.launch { preferences.setCrossfadeSeconds(seconds) }
     }
 
     fun clearListeningHistory() {
         viewModelScope.launch { repository.clearListeningHistory() }
+    }
+
+    /** Builds a redacted, non-sensitive local diagnostics JSON report (never auto-uploaded). */
+    fun buildDiagnosticsJson(): String {
+        val context = getApplication<Application>()
+        val pkgInfo = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        val versionName = pkgInfo?.versionName ?: "unknown"
+        val versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            pkgInfo?.longVersionCode?.toInt() ?: 0
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo?.versionCode ?: 0
+        }
+        val snapshot = com.gungun.music.data.security.DiagnosticSnapshot(
+            packageId = context.packageName,
+            versionName = versionName,
+            versionCode = versionCode,
+            androidApiLevel = android.os.Build.VERSION.SDK_INT,
+            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
+            indexedLocalTrackCount = allTracks.value.size,
+            backupExcludesUserData = true,
+            cleartextTrafficDisabled = true,
+            extensions = extensionManager.extensions.value.map { ext ->
+                com.gungun.music.data.security.DiagnosticExtensionEntry(
+                    id = ext.id,
+                    version = ext.version,
+                    signatureStatus = ext.signatureStatus.name,
+                    hasSignerPin = !ext.signerSha256.isNullOrBlank()
+                )
+            },
+            exportedAtIso = java.time.Instant.now().toString()
+        )
+        return com.gungun.music.data.security.LocalDiagnosticsExporter.buildReportJson(snapshot)
     }
 }

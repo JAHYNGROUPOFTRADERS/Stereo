@@ -45,6 +45,21 @@ jobs:
       - name: Build release APK (R8 minify check)
         run: ./gradlew assembleRelease --stacktrace
 
+      - name: Enforce APK size budget
+        run: |
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          MAX_DEBUG_BYTES=$((35 * 1024 * 1024))
+          MAX_RELEASE_BYTES=$((15 * 1024 * 1024))
+          DEBUG_SIZE=$(stat -c%s "$DEBUG_APK")
+          echo "Debug APK size: $DEBUG_SIZE bytes (budget: $MAX_DEBUG_BYTES)"
+          test "$DEBUG_SIZE" -le "$MAX_DEBUG_BYTES" || { echo "::error::Debug APK exceeded size budget"; exit 1; }
+          if [ -f "$RELEASE_APK" ]; then
+            REL_SIZE=$(stat -c%s "$RELEASE_APK")
+            echo "Release APK size: $REL_SIZE bytes (budget: $MAX_RELEASE_BYTES)"
+            test "$REL_SIZE" -le "$MAX_RELEASE_BYTES" || { echo "::error::Release APK exceeded size budget"; exit 1; }
+          fi
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:

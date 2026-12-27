@@ -1,9 +1,15 @@
 name: Release
 
-# Creates a GitHub Release with an installable APK when:
+# Creates a GitHub Release with a properly signed release APK when:
 #  - a version tag (v*) is pushed, or
 #  - a commit landing on main contains [release] in its message, or
 #  - the workflow is run manually from the Actions tab.
+#
+# Required GitHub Actions Secrets:
+#   ANDROID_KEYSTORE_BASE64   - base64-encoded release keystore (.jks/.keystore)
+#   ANDROID_KEYSTORE_PASSWORD - keystore password
+#   ANDROID_KEY_ALIAS         - signing key alias
+#   ANDROID_KEY_PASSWORD      - signing key password
 on:
   push:
     branches: [main]
@@ -41,27 +47,105 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
 
-      - name: Read version
+      - name: Verify signing secrets are configured
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub secret: $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::Refusing to publish a debug-signed APK as a production release."
+            exit 1
+          fi
+
+      - name: Read and validate version
         id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Releasing Stereo v$VERSION"
+          VERSION_CODE=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::Invalid versionName format: $VERSION"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Git tag $REF_NAME does not match versionName v$VERSION"
+            exit 1
+          fi
+          printf 'version=%s\nversion_code=%s\n' "$VERSION" "$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testDebugUnitTest
 
-      # Debug-signed APK so the release asset is directly installable.
-      # TODO: add a release keystore via GitHub Secrets and switch to
-      # assembleRelease with signingConfig for a properly signed build.
-      - name: Build installable APK
-        run: ./gradlew assembleDebug assembleRelease --stacktrace
-
-      - name: Prepare release asset
+      - name: Decode keystore and build signed release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk \
-             "Stereo-v${{ steps.version.outputs.version }}.apk"
-          ls -lh Stereo-*.apk
+          umask 077
+          KEYSTORE_PATH="$RUNNER_TEMP/stereo-release.jks"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          ANDROID_KEYSTORE_PATH="$KEYSTORE_PATH" ./gradlew assembleRelease
+
+      - name: Remove decoded keystore (safety cleanup)
+        if: always()
+        run: rm -f "$RUNNER_TEMP/stereo-release.jks"
+
+      - name: Verify APK signing, debuggable flag, and SHA-256
+        id: verify
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          BT="$ANDROID_SDK_ROOT/build-tools/37.0.0"
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="Stereo-v${VERSION}.apk"
+          if [ ! -f "$SRC_APK" ]; then
+            echo "::error::Expected signed APK at $SRC_APK (unsigned APK is not publishable)."
+            exit 1
+          fi
+          cp "$SRC_APK" "$OUT_APK"
+
+          CERT_OUTPUT=$("$BT/apksigner" verify --verbose --print-certs "$OUT_APK")
+          if echo "$CERT_OUTPUT" | grep -q "CN=Android Debug"; then
+            echo "::error::APK is signed with a debug certificate! Aborting release."
+            exit 1
+          fi
+          SIGNER_SHA256=$(echo "$CERT_OUTPUT" | awk '/certificate SHA-256 digest:/{print $NF; exit}')
+          if [ -z "$SIGNER_SHA256" ]; then
+            echo "::error::Could not extract signer certificate SHA-256 digest."
+            exit 1
+          fi
+          printf 'signer_sha256=%s\n' "$SIGNER_SHA256" >> "$GITHUB_OUTPUT"
+
+          if "$BT/aapt2" dump xmltree "$OUT_APK" --file AndroidManifest.xml | grep -q 'android:debuggable.*=true'; then
+            echo "::error::Release APK has android:debuggable=true! Aborting release."
+            exit 1
+          fi
+
+          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          APK_SHA256=$(awk '{print $1}' "${OUT_APK}.sha256")
+          printf 'apk_sha256=%s\n' "$APK_SHA256" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT_APK" "${OUT_APK}.sha256"
+
+      - name: Preserve R8 mapping file
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-v${{ steps.version.outputs.version }}
+          path: Android-project/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -69,13 +153,21 @@ jobs:
           tag_name: v${{ steps.version.outputs.version }}
           name: Stereo v${{ steps.version.outputs.version }}
           generate_release_notes: true
-          files: Android-project/Stereo-v${{ steps.version.outputs.version }}.apk
+          files: |
+            Android-project/Stereo-v${{ steps.version.outputs.version }}.apk
+            Android-project/Stereo-v${{ steps.version.outputs.version }}.apk.sha256
           body: |
-            ## Stereo v${{ steps.version.outputs.version }}
+            ## Stereo v${{ steps.version.outputs.version }} (versionCode ${{ steps.version.outputs.version_code }})
 
             Privacy-first Android music player with Liquid Glass UI.
+            Built as a minified, resource-shrunk, non-debuggable release APK (`android:debuggable=false`).
 
-            **Install:** download the APK below and install it (allow
-            "install from unknown sources" if Android asks).
-            Note: this build is debug-signed; a properly signed release
-            build will follow once a release keystore is configured.
+            ### Verification
+            - **Package ID:** `com.gungun.music`
+            - **APK SHA-256:** `${{ steps.verify.outputs.apk_sha256 }}`
+            - **Signer Certificate SHA-256:** `${{ steps.verify.outputs.signer_sha256 }}`
+
+            ### Installation & Upgrade Notice
+            Download `Stereo-v${{ steps.version.outputs.version }}.apk` and verify its SHA-256 against the attached `.sha256` file before installing.
+
+            > **Upgrading from v2.7.1 or earlier?** Earlier releases were debug-signed. Android will not allow an in-place upgrade across different signing certificates. Back up/note any local playlists first, uninstall the old debug-signed Stereo build, then install this signed release APK.
