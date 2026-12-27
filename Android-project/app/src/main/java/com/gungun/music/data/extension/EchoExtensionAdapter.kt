@@ -158,7 +158,7 @@ class EchoExtensionAdapter(
                         val stored = store?.getStringSet(item.key)
                         val selected = if (stored != null) {
                             item.entryValues.mapIndexedNotNull { i, v -> i.takeIf { v in stored } }.toSet()
-                        } else item.defaultEntryIndices
+                        } else item.defaultEntryIndices.orEmpty()
                         out += ExtensionSettingItem(
                             key = item.key, title = item.title, summary = item.summary,
                             kind = ExtensionSettingKind.MULTIPLE_CHOICE,
@@ -406,14 +406,18 @@ class EchoExtensionAdapter(
                     if (bestHttp == null) {
                         val raw = media.sources
                             .filterIsInstance<Streamable.Source.Raw>()
-                            .filter { !it.isVideo && !it.isLive }
+                            .filter { !it.isVideo && !it.isLive && it.streamProvider != null }
                             .maxByOrNull { it.quality }
                         if (raw != null) {
-                            val provider = raw.streamProvider
+                            val provider = raw.streamProvider!!
                             val resolved = ResolvedStream(
                                 url = "stereo-raw://$id/${java.util.UUID.randomUUID()}",
-                                rawProvider = RawStreamProvider { position, length ->
-                                    provider.provide(position, length)
+                                rawProvider = object : RawStreamProvider {
+                                    override suspend fun provide(
+                                        position: Long,
+                                        length: Long
+                                    ): Pair<java.io.InputStream, Long> =
+                                        provider.provide(position, length)
                                 }
                             )
                             resolvedStreamCache[track.id] = CachedStream(

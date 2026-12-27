@@ -114,7 +114,7 @@ data class PlaybackState(
 )
 
 /** Raw byte stream supplied by an extension (Echo Streamable.Source.Raw). */
-fun interface RawStreamProvider {
+interface RawStreamProvider {
     /** Returns stream + total length (or -1) for [position]..[position]+[length]. */
     suspend fun provide(position: Long, length: Long): Pair<java.io.InputStream, Long>
 }
