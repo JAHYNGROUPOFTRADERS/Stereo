@@ -30,3 +30,18 @@ gradle.addListener(object : org.gradle.api.execution.TaskExecutionListener {
         println("::error::TASK_FAILURE ${task.path} $trace")
     }
 })
+
+val kotlinErrorListener = org.gradle.api.logging.StandardOutputListener { msg ->
+    msg.toString().lines()
+        .filter { it.startsWith("e:") || it.contains(": error:") }
+        .forEach {
+            val clean = it.take(1500).replace("%", "%25").replace("\n", "%0A")
+            println("::error::KOTLIN $clean")
+        }
+}
+gradle.projectsEvaluated {
+    allprojects {
+        logging.addStandardOutputListener(kotlinErrorListener)
+        logging.addStandardErrorListener(kotlinErrorListener)
+    }
+}
