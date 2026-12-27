@@ -146,6 +146,7 @@ tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
     dependsOn(project(":core").tasks.named("test"))
 }
 
+
 tasks.withType<Test>().configureEach {
     testLogging {
         events("failed")
@@ -154,20 +155,29 @@ tasks.withType<Test>().configureEach {
         showCauses = true
         showStackTraces = true
     }
-    afterSuite { desc, result ->
-        if (desc.parent == null && result.failedTestCount > 0) {
-            println("::error::TEST_FAILURES failed=${result.failedTestCount} total=${result.testCount}")
+    addTestListener(object : org.gradle.api.tasks.testing.TestListener {
+        override fun beforeSuite(desc: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun beforeTest(desc: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun afterTest(
+            desc: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult
+        ) {
+            if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+                val msg = generateSequence(result.exception as Throwable?) { it.cause }
+                    .mapNotNull { it.message }
+                    .joinToString(" | ")
+                    .take(1200)
+                    .replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+                println("::error::TEST_FAILED ${desc.className}.${desc.name} $msg")
+            }
         }
-    }
-    afterTest { desc, result ->
-        if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
-            val ex = result.exception
-            val msg = generateSequence(ex as Throwable?) { it.cause }
-                .mapNotNull { it.message }
-                .joinToString(" | ")
-                .take(1200)
-                .replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
-            println("::error::TEST_FAILED ${desc.className}.${desc.name} $msg")
+        override fun afterSuite(
+            desc: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult
+        ) {
+            if (desc.parent == null && result.failedTestCount > 0) {
+                println("::error::TEST_FAILURES failed=${result.failedTestCount} total=${result.testCount}")
+            }
         }
-    }
+    })
 }
