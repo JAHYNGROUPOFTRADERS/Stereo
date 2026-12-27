@@ -23,7 +23,9 @@ gradle.addListener(object : org.gradle.api.execution.TaskExecutionListener {
     override fun beforeExecute(task: org.gradle.api.Task) {}
     override fun afterExecute(task: org.gradle.api.Task, state: org.gradle.api.tasks.TaskState) {
         val failure = state.failure ?: return
-        val trace = failure.stackTraceToString().take(6000)
+        val trace = generateSequence(failure as Throwable?) { it.cause }
+            .joinToString("\nCAUSE: ") { it.javaClass.name + ": " + (it.message ?: "") }
+            .take(6000)
             .replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
         println("::error::TASK_FAILURE ${task.path} $trace")
     }
