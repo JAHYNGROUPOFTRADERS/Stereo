@@ -4,3 +4,17 @@ plugins {
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.kotlin.jvm) apply false
 }
+
+// CI diagnostics: surface failure cause as a GitHub annotation (logs are
+// not always accessible). Harmless locally.
+gradle.buildFinished {
+    val failure = this.failure
+    if (failure != null) {
+        val msg = generateSequence(failure as Throwable?) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" | ")
+            .take(1500)
+            .replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+        println("::error::BUILD_FAILURE $msg")
+    }
+}
