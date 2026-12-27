@@ -6,10 +6,10 @@ plugins {
 
 android {
     namespace = "com.gungun.music"
-    // SDK 37 platform is not published in Google's SDK repository yet;
-    // compile/target the newest published, device-testable SDK instead.
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    // Dependencies (navigation-compose 2.10.2, material3 1.5.0) require
+    // compileSdk 37; target stays 36 until device QA on Android 37.
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.gungun.music"
