@@ -161,6 +161,7 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
         playerManager.connect()
         viewModelScope.launch {
             preferences.settingsFlow.collect { s ->
+                playerManager.setGaplessEnabled(s.gaplessPlayback)
                 val prevSource = _onlineState.value.activeSourceId
                 _settingsLoaded.value = true
                 if (s.activeSourceId != prevSource) {
@@ -836,6 +837,7 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGaplessPlayback(enabled: Boolean) {
+        playerManager.setGaplessEnabled(enabled)
         viewModelScope.launch { preferences.setGaplessPlayback(enabled) }
     }
 

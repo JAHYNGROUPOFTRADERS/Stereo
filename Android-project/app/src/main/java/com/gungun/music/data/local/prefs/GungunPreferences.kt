@@ -37,7 +37,6 @@ class GungunPreferences(private val context: Context) {
         val FAVORITE_BOOST = booleanPreferencesKey("favorite_boost")
         val SKIP_PENALTY = booleanPreferencesKey("skip_penalty")
         val GAPLESS = booleanPreferencesKey("gapless_playback")
-        val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         val LAST_TRACK_ID = stringPreferencesKey("last_track_id")
@@ -73,7 +72,6 @@ class GungunPreferences(private val context: Context) {
             favoriteBoostEnabled = prefs[Keys.FAVORITE_BOOST] ?: true,
             skipPenaltyEnabled = prefs[Keys.SKIP_PENALTY] ?: true,
             gaplessPlayback = prefs[Keys.GAPLESS] ?: true,
-            crossfadeSeconds = prefs[Keys.CROSSFADE_SECONDS] ?: 0,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             recentSearches = prefs[Keys.RECENT_SEARCHES]
                 ?.split("\u001F")
@@ -164,10 +162,6 @@ class GungunPreferences(private val context: Context) {
 
     suspend fun setGaplessPlayback(enabled: Boolean) {
         context.gungunDataStore.edit { it[Keys.GAPLESS] = enabled }
-    }
-
-    suspend fun setCrossfadeSeconds(seconds: Int) {
-        context.gungunDataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 12) }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {

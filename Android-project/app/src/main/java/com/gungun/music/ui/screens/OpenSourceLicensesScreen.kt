@@ -118,16 +118,6 @@ private val verifiedNotices = listOf(
         repoUrl = "https://android.googlesource.com/platform/frameworks/support"
     ),
     OpenSourceNotice(
-        name = "AndroidX WorkManager",
-        artifact = "androidx.work:work-runtime-ktx",
-        version = "2.12.0",
-        developer = "Google / AndroidX",
-        licenseName = "Apache License 2.0",
-        licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-        repoUrl = "https://android.googlesource.com/platform/frameworks/support",
-        note = "Scheduled for removal (unused in source)."
-    ),
-    OpenSourceNotice(
         name = "Kotlin Standard Library",
         artifact = "org.jetbrains.kotlin:kotlin-stdlib",
         version = "2.3.20",
@@ -173,14 +163,13 @@ private val verifiedNotices = listOf(
         repoUrl = "https://github.com/square/okhttp"
     ),
     OpenSourceNotice(
-        name = "Retrofit & Gson Converter",
-        artifact = "com.squareup.retrofit2:{retrofit,converter-gson}",
-        version = "3.0.0",
-        developer = "Square, Inc.",
+        name = "Gson",
+        artifact = "com.google.code.gson:gson",
+        version = "2.11.0",
+        developer = "Google",
         licenseName = "Apache License 2.0",
         licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-        repoUrl = "https://github.com/square/retrofit",
-        note = "Scheduled for removal (unused in source)."
+        repoUrl = "https://github.com/google/gson"
     ),
     OpenSourceNotice(
         name = "Protocol Buffers Java (transitive)",
