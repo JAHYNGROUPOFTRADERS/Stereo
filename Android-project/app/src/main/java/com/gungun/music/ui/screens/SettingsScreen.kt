@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import com.gungun.music.data.extension.ExtensionManager
 import com.gungun.music.domain.model.AppSettings
 import com.gungun.music.ui.components.GlassButton
 import com.gungun.music.ui.components.GlassCard
@@ -47,9 +48,6 @@ import com.gungun.music.ui.theme.GungunRadii
 import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
 import com.gungun.music.ui.theme.GungunThemeMode
-
-private const val GUNGUN_SOURCES_RELEASES_URL =
-    "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -321,7 +319,7 @@ fun SettingsScreen(
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
                     Text("Playback", style = MaterialTheme.typography.titleMedium, color = palette.accent)
-                    SettingSwitchRow("Gapless playback", settings.gaplessPlayback, onSetGaplessPlayback)
+                    SettingSwitchRow("Gapless playback (pre-resolve next online track)", settings.gaplessPlayback, onSetGaplessPlayback)
                     SettingSwitchRow("Keep screen on while playing", settings.keepScreenOn, onSetKeepScreenOn)
                     GlassButton(
                         text = "Configure Smart Shuffle (${settings.shuffleMode.name.lowercase().replaceFirstChar { it.uppercase() }})",
@@ -393,7 +391,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
                     Text("Sources Guide", style = MaterialTheme.typography.titleMedium, color = palette.accent)
                     Text(
-                        text = "Download Stereo extension sources (.eapk) from the Gungun-Sources GitHub releases page, then install them in the Explore tab.",
+                        text = "Download Stereo extension sources (.eapk) from the Stereo-Sources GitHub releases page, then install them in the Explore tab.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.secondaryText
                     )
@@ -402,7 +400,7 @@ fun SettingsScreen(
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         primary = true,
                         onClick = {
-                            runCatching { uriHandler.openUri(GUNGUN_SOURCES_RELEASES_URL) }
+                            runCatching { uriHandler.openUri(ExtensionManager.SOURCE_RELEASES_URL) }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )

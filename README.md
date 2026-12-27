@@ -24,7 +24,7 @@ A modern, privacy-first Android music player crafted with **Jetpack Compose**, *
 - **Liquid Glass Design System** — Frosted glass surfaces, soft ambient glow, floating navigation bar, and a live intensity slider with `Subtle`, `Balanced`, and `Rich` presets.
 - **Dark, Light & System Themes + 7 Accents** — Choose between `Champagne`, `Copper`, `Sage`, `Sapphire`, `Rose`, `Amethyst`, and `Ember`, plus **Dynamic Album Tint** and **Reduced Motion** toggles.
 - **Local Music Library (`MediaStoreScanner` + Room)** — Fast indexing of on-device audio with offline playback, one-tap rescanning, and local storage stats.
-- **Media3 Audio Engine (`ExoPlayer`)** — Gapless playback, background foreground service (`GungunPlaybackService`), audio focus handling, lock-screen controls, and live codec badges.
+- **Media3 Audio Engine (`ExoPlayer`)** — Gapless local-queue playback with next-track pre-resolve for online sources (Settings toggle), background foreground service (`GungunPlaybackService`), audio focus handling, lock-screen controls, and live codec badges.
 - **Smart Queue & Smart Shuffle** — Reorderable queue with `NOW PLAYING` / `UP NEXT` badges, quick track removal, clear-queue control, and Smart Shuffle modes (`Pure`, `Smart`, `Discovery`).
 - **Modular Online Extensions** — Ships with **zero** bundled scrapers or API keys. Users install compatible extension packages (`.eapk` / `.apk` / `.jar` / `.zip`) on demand from the **Explore** tab.
 - **Privacy First** — No advertisements, no tracking SDKs, no forced accounts. Listening history, playlists, and favorites stay strictly on-device in Room.
@@ -102,11 +102,11 @@ For the full specification, see [docs/EXTENSIONS.md](docs/EXTENSIONS.md) and [do
 | :--- | :--- | :--- |
 | **Build / Language** | Android Gradle Plugin / Kotlin / KSP | `9.1.0` / `2.3.20` / `2.3.15` |
 | **UI** | Jetpack Compose BOM + Material 3 + Extended Icons | `2026.11.01` |
-| **Audio Engine** | AndroidX Media3 (ExoPlayer, Session, UI) | `1.11.0` |
+| **Audio Engine** | AndroidX Media3 (ExoPlayer, Session) | `1.11.0` |
 | **Database** | Room (Runtime, KTX, KSP Compiler) | `2.8.5` |
 | **Navigation** | Navigation Compose | `2.10.2` |
-| **Async / Background** | Kotlin Coroutines / WorkManager | `1.11.0` / `2.12.0` |
-| **Networking & Images** | Retrofit (Gson) / Coil 3 (Compose + OkHttp) | `3.0.0` / `3.7.0` |
+| **Async / Background** | Kotlin Coroutines | `1.11.0` |
+| **Networking & Images** | Gson / Coil 3 (Compose + OkHttp) | `2.11.0` / `3.7.0` |
 | **Preferences** | DataStore Preferences | `1.2.1` |
 | **Extension API** | `dev.brahmkshatriya.echo:common-android` | `1.0.0` |
 | **SDK Targets** | `minSdk 26` / `compileSdk 37` / `targetSdk 37` | Java 17 |

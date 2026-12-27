@@ -89,13 +89,11 @@ import com.gungun.music.ui.theme.GungunRadii
 import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
 
-private const val SOURCE_RELEASE_BASE =
-    "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases/latest/download"
-private const val DOWNLOAD_SOURCE_URL = "$SOURCE_RELEASE_BASE/download-source.eapk"
-private const val YOUTUBE_SOURCE_URL = "$SOURCE_RELEASE_BASE/youtube-source.eapk"
-private const val JIOSAAVN_SOURCE_URL = "$SOURCE_RELEASE_BASE/jiosaavn-source.eapk"
-private const val SPOTIFY_SOURCE_URL = "$SOURCE_RELEASE_BASE/spotify-source.eapk"
-private const val SOURCE_REPO_DISPLAY = "github.com/JAHYNGROUPOFTRADERS/Gungun-Sources"
+private const val DOWNLOAD_SOURCE_URL = "${ExtensionManager.SOURCE_RELEASE_BASE}/download-source.eapk"
+private const val YOUTUBE_SOURCE_URL = "${ExtensionManager.SOURCE_RELEASE_BASE}/youtube-source.eapk"
+private const val JIOSAAVN_SOURCE_URL = "${ExtensionManager.SOURCE_RELEASE_BASE}/jiosaavn-source.eapk"
+private const val SPOTIFY_SOURCE_URL = ExtensionManager.SPOTIFY_SOURCE_URL
+private const val SOURCE_REPO_DISPLAY = ExtensionManager.SOURCE_REPO_DISPLAY
 
 private enum class YtFilterChip(val label: String) {
     ALL("All"),

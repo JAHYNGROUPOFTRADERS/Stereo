@@ -877,8 +877,11 @@ class ExtensionManager(
         const val DEFAULT_SOURCE_ID = "saavn_music"
         const val YOUTUBE_SOURCE_ID = "youtube_music"
         const val SPOTIFY_SOURCE_ID = "spotify"
-        const val SOURCE_RELEASE_BASE =
-            "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases/latest/download"
+        // Single source of truth for the Stereo-Sources repository URLs.
+        const val SOURCE_REPO_DISPLAY = "github.com/JAHYNGROUPOFTRADERS/Stereo-Sources"
+        const val SOURCE_RELEASES_URL =
+            "https://github.com/JAHYNGROUPOFTRADERS/Stereo-Sources/releases"
+        const val SOURCE_RELEASE_BASE = "$SOURCE_RELEASES_URL/latest/download"
         const val SPOTIFY_SOURCE_URL = "$SOURCE_RELEASE_BASE/spotify-source.eapk"
         private const val MAX_PACKAGE_BYTES = 50L * 1024L * 1024L
         private const val MAX_ARCHIVE_ENTRIES = 5_000

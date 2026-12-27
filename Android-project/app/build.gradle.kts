@@ -4,6 +4,18 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Release signing is sourced only from environment variables (GitHub Secrets in CI).
+// When any value is absent the release build stays unsigned so CI/local
+// assembleRelease still works; see docs/RELEASE_SIGNING.md. Never commit a
+// keystore or password to this repository.
+val stereoKeystorePath = System.getenv("STEREO_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val stereoKeystorePassword = System.getenv("STEREO_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val stereoKeyAlias = System.getenv("STEREO_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val stereoKeyPassword = System.getenv("STEREO_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = listOf(
+    stereoKeystorePath, stereoKeystorePassword, stereoKeyAlias, stereoKeyPassword
+).all { it != null }
+
 android {
     namespace = "com.gungun.music"
     compileSdk {
@@ -22,8 +34,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(stereoKeystorePath!!)
+                storePassword = stereoKeystorePassword
+                keyAlias = stereoKeyAlias
+                keyPassword = stereoKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -77,8 +103,6 @@ dependencies {
     // AndroidX Media3
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
-    implementation(libs.androidx.media3.ui)
-    implementation(libs.androidx.media3.ui.compose.material3)
 
     // Room
     implementation(libs.androidx.room.runtime)
@@ -92,12 +116,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
 
-    // WorkManager
-    implementation(libs.androidx.work.runtime.ktx)
-
-    // Retrofit
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.converter.gson)
+    // Gson (used directly by SecureCredentialStore; previously only transitive via Retrofit)
+    implementation(libs.gson)
 
     // Coil 3
     implementation(libs.coil.compose)

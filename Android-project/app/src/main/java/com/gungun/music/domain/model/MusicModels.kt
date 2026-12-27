@@ -133,7 +133,6 @@ data class AppSettings(
     val favoriteBoostEnabled: Boolean = true,
     val skipPenaltyEnabled: Boolean = true,
     val gaplessPlayback: Boolean = true,
-    val crossfadeSeconds: Int = 0,
     val playbackSpeed: Float = 1.0f,
     val recentSearches: List<String> = emptyList(),
     val userName: String = "",

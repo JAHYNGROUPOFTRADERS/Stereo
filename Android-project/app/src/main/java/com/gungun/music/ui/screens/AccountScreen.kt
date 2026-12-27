@@ -71,7 +71,7 @@ fun AccountScreen(
     val versionName = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "2.0.4"
+        }.getOrNull() ?: "unknown"
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(

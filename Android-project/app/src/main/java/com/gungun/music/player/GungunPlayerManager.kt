@@ -49,6 +49,20 @@ class GungunPlayerManager(
     private var sleepTimerJob: Job? = null
     private var resolveJob: Job? = null
     private var prefetchJob: Job? = null
+
+    /**
+     * Gapless preference: when enabled, the next online track's stream is
+     * pre-resolved while the current track plays so the transition has no
+     * resolve gap. Local queues already play gaplessly via setMediaItems.
+     * When disabled, no prefetch happens and the next track resolves on tap/end.
+     */
+    @Volatile
+    private var gaplessEnabled: Boolean = true
+
+    fun setGaplessEnabled(enabled: Boolean) {
+        gaplessEnabled = enabled
+        if (!enabled) prefetchJob?.cancel()
+    }
     private var playTapStartMs: Long = 0L
     private var awaitingFirstReady: Boolean = false
 
@@ -292,6 +306,7 @@ class GungunPlayerManager(
     }
 
     private fun prefetchNextOnlineTrack(nextIndex: Int, resolver: StreamingResolver) {
+        if (!gaplessEnabled) return
         val nextTrack = _state.value.queue.getOrNull(nextIndex) ?: return
         if (!nextTrack.isOnline) return
         prefetchJob?.cancel()
