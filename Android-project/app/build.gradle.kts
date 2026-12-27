@@ -181,3 +181,28 @@ tasks.withType<Test>().configureEach {
         }
     })
 }
+
+val diagnoseKotlin = tasks.register("diagnoseKotlin") {
+    doLast {
+        val roots = listOf(layout.buildDirectory.get().asFile, File(System.getProperty("user.home"), ".kotlin"))
+        var printed = 0
+        roots.forEach { root ->
+            if (!root.exists()) return@forEach
+            root.walkTopDown()
+                .filter { it.isFile && it.length() in 1..2_000_000 && (it.extension in setOf("log", "txt", "json")) }
+                .forEach { file ->
+                    runCatching {
+                        file.readLines().forEach { line ->
+                            if (printed < 40 && (line.startsWith("e:") || line.contains(": error:") || line.contains("error: "))) {
+                                val clean = line.take(1500).replace("%", "%25")
+                                println("::error::DIAG ${file.name} $clean")
+                                printed++
+                            }
+                        }
+                    }
+                }
+        }
+        println("::error::DIAG_DONE printed=$printed")
+    }
+}
+tasks.named("compileDebugKotlin") { finalizedBy(diagnoseKotlin) }
