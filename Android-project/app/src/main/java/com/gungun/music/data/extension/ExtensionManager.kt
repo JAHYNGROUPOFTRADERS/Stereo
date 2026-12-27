@@ -2,6 +2,7 @@ package com.gungun.music.data.extension
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -9,7 +10,15 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.gungun.music.data.local.db.ExtensionDao
 import com.gungun.music.data.local.db.ExtensionEntity
+import com.gungun.music.data.security.AndroidKeystoreCipher
+import com.gungun.music.data.security.ExtensionSecurityVerifier
+import com.gungun.music.data.security.ExtensionSignatureStatus
+import com.gungun.music.data.security.ExtensionTrustRecord
+import com.gungun.music.data.security.ExtensionTrustStore
+import com.gungun.music.data.security.PlatformApkSignatureReader
 import com.gungun.music.data.security.SecureCredentialStore
+import com.gungun.music.data.security.SharedPreferencesBackend
+import com.gungun.music.data.security.SignatureVerificationResult
 import com.gungun.music.domain.model.OnlineErrorKind
 import com.gungun.music.domain.model.OnlineResult
 import com.gungun.music.domain.model.ResolvedStream
@@ -37,6 +46,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,7 +54,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 data class InstalledExtension(
@@ -57,7 +70,11 @@ data class InstalledExtension(
     val installedAtMs: Long,
     val supportsSignIn: Boolean = false,
     val supportsLibrary: Boolean = false,
-    val signedInUserName: String? = null
+    val signedInUserName: String? = null,
+    val signatureStatus: ExtensionSignatureStatus = ExtensionSignatureStatus.UNSIGNED,
+    val signerSha256: String? = null,
+    val signerDn: String? = null,
+    val packageSha256: String? = null
 )
 
 /**
@@ -73,7 +90,13 @@ data class PendingExtensionInstall(
     val sha256Hex: String,
     val sizeBytes: Long,
     val tempFilePath: String,
-    val formatLabel: String
+    val formatLabel: String,
+    val signatureStatus: ExtensionSignatureStatus = ExtensionSignatureStatus.UNSIGNED,
+    val signerSha256: String? = null,
+    val signerDn: String? = null,
+    val trustWarning: String? = null,
+    val disclosedPermissions: List<String> = emptyList(),
+    val isUpdate: Boolean = false
 )
 
 /** Content resolved from an external source link (for example a shared Spotify link). */
@@ -81,6 +104,24 @@ data class LinkContent(
     val title: String,
     val tracks: List<Track>,
     val collection: SourceCollection? = null
+)
+
+enum class ExtensionSettingKind { TEXT, SWITCH, LIST, SLIDER, MULTIPLE_CHOICE, ACTION, CATEGORY }
+
+/** One user-editable setting declared by an installed extension (e.g. Spotify Client ID). */
+data class ExtensionSettingItem(
+    val key: String,
+    val title: String,
+    val summary: String? = null,
+    val kind: ExtensionSettingKind,
+    val textValue: String = "",
+    val boolValue: Boolean = false,
+    val intValue: Int = 0,
+    val entryTitles: List<String> = emptyList(),
+    val entryValues: List<String> = emptyList(),
+    val selectedIndices: Set<Int> = emptySet(),
+    val rangeFrom: Int = 0,
+    val rangeTo: Int = 100
 )
 
 /**
@@ -110,7 +151,25 @@ class ExtensionManager(
     private val _downloadReady = MutableStateFlow(false)
     val downloadReady: StateFlow<Boolean> = _downloadReady.asStateFlow()
 
-    private val httpClient = OkHttpClient()
+    // Redirects are followed manually so every hop can be host-checked.
+    private val httpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val extMutex = kotlinx.coroutines.sync.Mutex()
+    private val trustPrefs by lazy {
+        context.applicationContext.getSharedPreferences("stereo_ext_trust", Context.MODE_PRIVATE)
+    }
+    private val trustStore by lazy {
+        ExtensionTrustStore(SharedPreferencesBackend(trustPrefs))
+    }
+    private val platformApkSignatureReader = PlatformApkSignatureReader { file ->
+        readAndroidApkSignature(file)
+    }
 
     private val _extensions = MutableStateFlow<List<InstalledExtension>>(emptyList())
     val extensions: StateFlow<List<InstalledExtension>> = _extensions.asStateFlow()
@@ -123,6 +182,12 @@ class ExtensionManager(
     }
 
     private suspend fun restoreInstalled() {
+        // Drop abandoned staged packages from cancelled/failed installs.
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+            extDir.listFiles { f -> f.name.startsWith("staged_") && f.lastModified() < cutoff }
+                ?.forEach { it.setWritable(true); it.delete() }
+        }
         try {
             // Note: Bundled scraping extensions are intentionally NOT auto-seeded.
             // Only packages explicitly inspected and consented to by the user are loaded.
@@ -130,6 +195,7 @@ class ExtensionManager(
             val active = mutableListOf<InstalledExtension>()
             for (entity in entities) {
                 runCatching {
+                    verifyInstalledIntegrity(entity)
                     ensureLoaded(entity)
                     val ext = loaded[entity.id] ?: return@runCatching
                     val user = (ext as? EchoExtensionAdapter)?.let {
@@ -138,11 +204,12 @@ class ExtensionManager(
                     active += entity.toInstalled(
                         supportsSignIn = (ext as? EchoExtensionAdapter)?.supportsWebViewLogin == true,
                         supportsLibrary = (ext as? EchoExtensionAdapter)?.supportsLibraryFeed == true,
-                        signedInUserName = user?.name?.takeIf { it.isNotBlank() }
+                        signedInUserName = user?.name?.takeIf { it.isNotBlank() },
+                        trust = trustStore.getRecord(entity.id)
                     )
                 }.onFailure {
                     // Keep the DB entry so transient failures never permanently drop a source.
-                    android.util.Log.e("ExtensionManager", "Failed to load extension ${entity.id}", it)
+                    android.util.Log.e("ExtensionManager", "Failed to load extension ${entity.id} (${it.javaClass.simpleName})")
                 }
             }
             _extensions.value = active
@@ -163,25 +230,45 @@ class ExtensionManager(
         }
     }
 
-    /** Downloads a source package from a GitHub release link and stages it for consent. */
+    /** Downloads a source package from a GitHub release link (HTTPS-only) and stages it for consent. */
     suspend fun downloadSourcePackage(url: String): Result<PendingExtensionInstall> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (!url.startsWith("https://github.com/")) error("Unsupported source link.")
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Stereo")
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) error("Download failed (HTTP ${response.code}).")
-                    val body = response.body ?: error("Download failed: empty response.")
-                    body.byteStream().use { stageAndInspect(it) }
+                var currentUrl = ExtensionSecurityVerifier.validateDownloadUrl(url, requireGitHubHost = true)
+                var pending: PendingExtensionInstall? = null
+                var hops = 0
+                while (pending == null) {
+                    val request = Request.Builder()
+                        .url(currentUrl)
+                        .header("User-Agent", "Stereo")
+                        .build()
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.code in 300..399) {
+                            val location = response.header("Location")
+                                ?: error("Download redirect had no target.")
+                            check(++hops <= 5) { "Too many download redirects." }
+                            val next = response.request.url.resolve(location)?.toString()
+                                ?: error("Invalid download redirect.")
+                            // Every hop must stay on an allowed GitHub release host.
+                            currentUrl = ExtensionSecurityVerifier.validateDownloadUrl(
+                                next, requireGitHubHost = true
+                            )
+                        } else {
+                            if (!response.isSuccessful) error("Download failed (HTTP ${response.code}).")
+                            val declared = response.body.contentLength()
+                            if (declared > MAX_PACKAGE_BYTES) {
+                                error("Extension package exceeds the maximum allowed size.")
+                            }
+                            pending = response.body.byteStream().use { stageAndInspect(it) }
+                        }
+                    }
                 }
+                pending!!
             }
         }
 
     private fun stageAndInspect(input: InputStream): PendingExtensionInstall {
-        val tempFile = File(extDir, "staged_${System.currentTimeMillis()}.pkg")
+        val tempFile = File(extDir, "staged_${UUID.randomUUID()}.pkg")
         try {
             var totalRead = 0L
             val digest = MessageDigest.getInstance("SHA-256")
@@ -200,9 +287,23 @@ class ExtensionManager(
             }
             if (totalRead == 0L) error("The selected file is empty.")
 
-            validateArchiveIntegrity(tempFile)
+            val archiveSummary = ExtensionSecurityVerifier.validateArchive(
+                file = tempFile,
+                maxEntries = MAX_ARCHIVE_ENTRIES,
+                maxUncompressedBytes = MAX_UNCOMPRESSED_BYTES
+            )
             val manifest = parseManifest(tempFile)
             val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            val sigResult = ExtensionSecurityVerifier.verifySignatures(
+                file = tempFile,
+                platformReader = platformApkSignatureReader
+            )
+            val existingPin = trustStore.getRecord(manifest.id)
+            val evaluation = ExtensionSecurityVerifier.evaluateTrustTransition(sigResult, existingPin)
+            if (!evaluation.isAllowed) {
+                error(evaluation.blockReason ?: "Extension package failed security verification.")
+            }
+            val permissions = ExtensionSecurityVerifier.inspectPermissions(archiveSummary, manifest.formatLabel)
             return PendingExtensionInstall(
                 id = manifest.id,
                 name = manifest.name,
@@ -212,7 +313,13 @@ class ExtensionManager(
                 sha256Hex = sha256,
                 sizeBytes = totalRead,
                 tempFilePath = tempFile.absolutePath,
-                formatLabel = manifest.formatLabel
+                formatLabel = manifest.formatLabel,
+                signatureStatus = evaluation.status,
+                signerSha256 = sigResult.signerSha256,
+                signerDn = sigResult.signerDn,
+                trustWarning = evaluation.warningMessage,
+                disclosedPermissions = permissions,
+                isUpdate = existingPin != null
             )
         } catch (t: Throwable) {
             if (tempFile.exists()) {
@@ -234,106 +341,152 @@ class ExtensionManager(
         }
     }
 
-    /** Installs a previously inspected package after explicit user consent. */
+    /**
+     * Installs a previously inspected package after explicit user consent.
+     * Re-verifies integrity and signer pin before execution, and atomically rolls back
+     * to the previous working version if loading fails.
+     */
     suspend fun installConfirmed(pending: PendingExtensionInstall): Result<InstalledExtension> =
         withContext(Dispatchers.IO) {
+            extMutex.lock()
+            try {
+                installConfirmedLocked(pending)
+            } finally {
+                extMutex.unlock()
+            }
+        }
+
+    private suspend fun installConfirmedLocked(pending: PendingExtensionInstall): Result<InstalledExtension> =
             runCatching {
-                val tempFile = File(pending.tempFilePath)
-                if (!tempFile.isFile) error("Staged extension file is no longer available.")
-                try {
-                    val id = pending.id
-                    if (loaded.containsKey(id)) unload(id)
-                    runCatching { dao.delete(id) }
+                val id = pending.id
+                require(id.matches(Regex("^[a-z0-9][a-z0-9._-]{1,40}$"))) {
+                    "Invalid extension identifier."
+                }
+                val tempFile = File(pending.tempFilePath).canonicalFile
+                val canonicalExtDir = extDir.canonicalFile
+                if (tempFile.parentFile != canonicalExtDir || !tempFile.isFile) {
+                    error("Staged extension file is missing or outside staging directory.")
+                }
 
-                    val fileName = "$id.pkg"
-                    val target = File(extDir, fileName)
-                    if (target.exists()) target.setWritable(true)
-                    tempFile.copyTo(target, overwrite = true)
-                    target.setReadOnly()
+                // Re-verify integrity and trust right before execution (TOCTOU guard).
+                val actualSha256 = ExtensionSecurityVerifier.computeSha256(tempFile)
+                if (!actualSha256.equals(pending.sha256Hex, ignoreCase = true)) {
+                    discardStagedPackage(pending)
+                    error("Staged package integrity check failed (SHA-256 mismatch).")
+                }
+                val sigResult = ExtensionSecurityVerifier.verifySignatures(
+                    file = tempFile,
+                    platformReader = platformApkSignatureReader
+                )
+                val existingTrustRaw = trustStore.getRaw(id)
+                val existingPin = trustStore.getRecord(id)
+                if (existingTrustRaw != null && existingPin == null) {
+                    discardStagedPackage(pending)
+                    error("Existing trust record for $id is corrupted; refusing update.")
+                }
+                val evaluation = ExtensionSecurityVerifier.evaluateTrustTransition(sigResult, existingPin)
+                if (!evaluation.isAllowed) {
+                    discardStagedPackage(pending)
+                    error(evaluation.blockReason ?: "Extension package failed trust verification.")
+                }
 
-                    val entity = ExtensionEntity(
-                        id = id,
-                        name = pending.name,
-                        version = pending.version,
-                        entryClass = pending.entryClass,
-                        fileName = fileName,
-                        description = pending.description,
-                        enabled = true,
-                        installedAtMs = System.currentTimeMillis()
-                    )
-                    try {
-                        ensureLoaded(entity, fresh = true)
-                        dao.upsert(entity)
-                        publish()
-                        entity.toInstalled()
-                    } catch (t: Throwable) {
+                val previousEntity = runCatching { dao.getAll().firstOrNull { it.id == id } }.getOrNull()
+                if (loaded.containsKey(id)) unload(id)
+
+                val fileName = "$id.pkg"
+                val target = File(extDir, fileName)
+                val newEntity = ExtensionEntity(
+                    id = id,
+                    name = pending.name,
+                    version = pending.version,
+                    entryClass = pending.entryClass,
+                    fileName = fileName,
+                    description = pending.description,
+                    enabled = true,
+                    installedAtMs = System.currentTimeMillis()
+                )
+                val newTrustRecord = ExtensionTrustRecord(
+                    extensionId = id,
+                    signerSha256 = sigResult.signerSha256,
+                    signerDn = sigResult.signerDn,
+                    packageSha256 = actualSha256,
+                    signatureStatus = evaluation.status,
+                    version = pending.version,
+                    pinnedAtMs = existingPin?.pinnedAtMs ?: System.currentTimeMillis()
+                )
+
+                var installed: InstalledExtension? = null
+                ExtensionSecurityVerifier.atomicReplaceExtension(
+                    stagedFile = tempFile,
+                    targetFile = target,
+                    onActivate = {
+                        ensureLoaded(newEntity, fresh = true)
+                        trustStore.saveRecord(newTrustRecord)
+                        kotlinx.coroutines.runBlocking { dao.upsert(newEntity) }
+                        kotlinx.coroutines.runBlocking { publish() }
+                        installed = newEntity.toInstalled(trust = newTrustRecord)
+                    },
+                    onRollback = {
                         unload(id)
-                        target.setWritable(true)
-                        target.delete()
-                        runCatching { dao.delete(id) }
-                        publish()
-                        throw t
+                        trustStore.restoreRaw(id, existingTrustRaw)
+                        if (previousEntity != null) {
+                            kotlinx.coroutines.runBlocking { runCatching { dao.upsert(previousEntity) } }
+                            runCatching { ensureLoaded(previousEntity, fresh = true) }
+                        } else {
+                            kotlinx.coroutines.runBlocking { runCatching { dao.delete(id) } }
+                        }
+                        kotlinx.coroutines.runBlocking { publish() }
                     }
-                } finally {
-                    if (tempFile.exists()) {
-                        tempFile.setWritable(true)
-                        tempFile.delete()
-                    }
-                }
+                )
+                installed ?: error("Extension installation did not produce an active instance.")
             }
-        }
 
-    /** Installs (or replaces) an extension from a user-picked file URI (convenience wrapper). */
-    suspend fun install(uri: Uri): Result<InstalledExtension> =
-        inspectPackage(uri).fold(
-            onSuccess = { installConfirmed(it) },
-            onFailure = { Result.failure(it) }
-        )
+    // NOTE: there is deliberately no inspect+install shortcut. Every package
+    // must pass through the consent dialog (inspect -> user confirms -> installConfirmed).
 
-    private fun validateArchiveIntegrity(file: File) {
-        ZipFile(file).use { zip ->
-            var count = 0
-            var totalUncompressed = 0L
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                count++
-                if (count > MAX_ARCHIVE_ENTRIES) {
-                    error("Extension archive contains too many entries ($count).")
-                }
-                val name = entry.name
-                if (name.contains("..") || name.startsWith("/")) {
-                    error("Extension archive contains an unsafe path: $name")
-                }
-                if (entry.size > 0) {
-                    totalUncompressed += entry.size
-                    if (totalUncompressed > MAX_UNCOMPRESSED_BYTES) {
-                        error("Extension archive decompresses to more than the maximum allowed size (${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB).")
-                    }
-                }
-            }
-            if (count == 0) error("Extension archive is empty.")
-        }
-    }
-
-    /** Removes an installed extension and its code file. */
+    /** Removes an installed extension, its code file, extracted native libs, and signer pin. */
     suspend fun uninstall(id: String) {
         withContext(Dispatchers.IO) {
-            unload(id)
-            runCatching { dao.delete(id) }
-            runCatching { File(extDir, "$id.pkg").delete() }
-            publish()
+            extMutex.lock()
+            try {
+                (loaded[id] as? EchoExtensionAdapter)?.clearCookiesForUninstall()
+                unload(id)
+                runCatching { SecureCredentialStore.clearForExtension(context.applicationContext, id) }
+                runCatching { dao.delete(id) }
+                runCatching {
+                    val pkg = File(extDir, "$id.pkg")
+                    if (pkg.exists()) {
+                        pkg.setWritable(true)
+                        pkg.delete()
+                    }
+                }
+                runCatching { File(nativeLibRoot, id).deleteRecursively() }
+                runCatching {
+                    optRoot.listFiles { f -> f.name.startsWith("${id}_") }?.forEach { it.deleteRecursively() }
+                }
+                runCatching { trustStore.removeRecord(id) }
+                publish()
+            } finally {
+                extMutex.unlock()
+            }
         }
     }
 
     suspend fun getTrending(limit: Int = 25, sourceId: String? = null): OnlineResult<List<Track>> =
         withContext(Dispatchers.IO) {
             val active = activeExtensions(sourceId)
-            if (active.isEmpty()) return@withContext OnlineResult.Success(emptyList())
+            if (active.isEmpty()) {
+                return@withContext if (!sourceId.isNullOrBlank()) {
+                    OnlineResult.Error("Selected source is not available.", OnlineErrorKind.UNAVAILABLE)
+                } else OnlineResult.Success(emptyList())
+            }
             val tracks = mutableListOf<Track>()
             var lastError: Throwable? = null
             for (extension in active) {
-                runCatching { extension.getTrending(limit) }
+                runCatching {
+                    withTimeoutOrNull(EXTENSION_CALL_TIMEOUT_MS) { extension.getTrending(limit) }
+                        ?: error("Source timed out.")
+                }
                     .onSuccess { list -> tracks += list.take(limit).map { wrapTrack(extension.id, it) } }
                     .onFailure { lastError = it }
             }
@@ -353,11 +506,18 @@ class ExtensionManager(
             val q = query.trim()
             if (q.isEmpty()) return@withContext OnlineResult.Success(emptyList())
             val active = activeExtensions(sourceId)
-            if (active.isEmpty()) return@withContext OnlineResult.Success(emptyList())
+            if (active.isEmpty()) {
+                return@withContext if (!sourceId.isNullOrBlank()) {
+                    OnlineResult.Error("Selected source is not available.", OnlineErrorKind.UNAVAILABLE)
+                } else OnlineResult.Success(emptyList())
+            }
             val tracks = mutableListOf<Track>()
             var lastError: Throwable? = null
             for (extension in active) {
-                runCatching { extension.search(q, limit) }
+                runCatching {
+                    withTimeoutOrNull(EXTENSION_CALL_TIMEOUT_MS) { extension.search(q, limit) }
+                        ?: error("Source timed out.")
+                }
                     .onSuccess { list -> tracks += list.take(limit).map { wrapTrack(extension.id, it) } }
                     .onFailure { lastError = it }
             }
@@ -396,7 +556,7 @@ class ExtensionManager(
     }
 
     /**
-     * Downloads an online track to `Music/Gungun/` through the DownloadClient source only.
+     * Downloads an online track to `Music/Stereo/` through the DownloadClient source only.
      * When no download source is installed, downloads are refused.
      */
     suspend fun downloadTrack(track: Track): OnlineResult<String> = withContext(Dispatchers.IO) {
@@ -420,9 +580,10 @@ class ExtensionManager(
             .replace(Regex("[^A-Za-z0-9._()\\- ]"), "_")
             .trim()
             .take(80)
-            .ifBlank { "gungun_track" }
+            .ifBlank { "stereo_track" }
 
-        runCatching { downloadInitReady.await() }
+        val initOk = withTimeoutOrNull(30_000L) { downloadInitReady.await() } ?: false
+        if (!initOk) return@withContext OnlineResult.Error("Download source is not ready yet.", OnlineErrorKind.UNAVAILABLE)
 
         return@withContext runCatching {
             val originalId = track.externalId ?: track.id.removePrefix(idPrefix(extId))
@@ -441,8 +602,13 @@ class ExtensionManager(
             val files = sources.map { source -> dc.download(progress, ctx, source) }
             val merged = if (files.size > 1) dc.merge(progress, ctx, files) else files.first()
             val tagged = runCatching { dc.tag(progress, ctx, merged) }.getOrDefault(merged)
-            val ext = tagged.extension.ifBlank { "m4a" }
-            val savedPath = saveFileToMusicDir(tagged, "$safeBase.$ext", guessAudioMime(ext))
+            require(tagged.isFile && tagged.length() in 1..MAX_DOWNLOAD_BYTES) {
+                "Downloaded file is empty or too large."
+            }
+            val rawExt = tagged.extension.lowercase()
+            val allowedExts = setOf("m4a", "mp3", "ogg", "opus", "flac", "webm", "aac", "wav")
+            val ext = if (rawExt in allowedExts) rawExt else "m4a"
+            val savedPath = saveFileToMusicDir(tagged, "$safeBase-${System.currentTimeMillis() % 100000}.$ext", guessAudioMime(ext))
             runCatching { tagged.delete() }
             "Downloaded \"${track.title}\" to $savedPath."
         }.fold(
@@ -476,16 +642,21 @@ class ExtensionManager(
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not create MediaStore entry.")
-            resolver.openOutputStream(uri)?.use { out ->
-                source.inputStream().use { input -> input.copyTo(out) }
-            } ?: error("Could not open MediaStore output stream.")
+            try {
+                val out = resolver.openOutputStream(uri)
+                    ?: error("Could not open MediaStore output stream.")
+                out.use { o -> source.inputStream().use { input -> input.copyTo(o) } }
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
             values.clear()
             values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            return "Music/Gungun"
+            return "Music/Stereo"
         } else {
             @Suppress("DEPRECATION")
-            val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Gungun")
+            val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Stereo")
             val dest = runCatching {
                 publicDir.mkdirs()
                 val target = File(publicDir, fileName)
@@ -498,57 +669,93 @@ class ExtensionManager(
                 )
                 target
             }.getOrNull()
-            if (dest != null) return "Music/Gungun"
+            if (dest != null) return "Music/Stereo"
 
             // Fallback to app-specific external Music directory if WRITE_EXTERNAL_STORAGE isn't granted
-            val appMusicDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Gungun")
+            val appMusicDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Stereo")
             appMusicDir.mkdirs()
             val fallbackTarget = File(appMusicDir, fileName)
             source.copyTo(fallbackTarget, overwrite = true)
-            return "Gungun Music folder"
+            return "Stereo Music folder"
         }
     }
 
+    /**
+     * Extracts native libraries into a package-hash-versioned directory.
+     * Every .so is SHA-256 verified against the package entry, so a stale or
+     * same-size modified library is never reused. Total size is capped.
+     */
     private fun extractNativeLibs(file: File, extId: String): String? {
         val abis = Build.SUPPORTED_ABIS.orEmpty()
         if (abis.isEmpty()) return null
-        val outDir = File(nativeLibRoot, extId)
-        var extracted = false
+        val pkgHash = ExtensionSecurityVerifier.computeSha256(file).take(16)
+        val extRoot = File(nativeLibRoot, extId)
+        val outDir = File(extRoot, pkgHash)
+        var extractedAny = false
         ZipFile(file).use { zip ->
             for (abi in abis) {
                 val prefix = "lib/$abi/"
-                val entries = zip.entries()
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    if (!entry.isDirectory && entry.name.startsWith(prefix) && entry.name.endsWith(".so")) {
-                        outDir.mkdirs()
-                        val libName = entry.name.substringAfterLast('/')
-                        val target = File(outDir, libName)
-                        if (!target.exists() || target.length() != entry.size) {
-                            zip.getInputStream(entry).use { input ->
-                                target.outputStream().use { output ->
-                                    val buffer = ByteArray(8192)
-                                    var written = 0L
-                                    while (true) {
-                                        val read = input.read(buffer)
-                                        if (read <= 0) break
-                                        written += read
-                                        if (written > MAX_NATIVE_LIB_BYTES) {
-                                            error("Extension native library exceeds the maximum allowed size (${MAX_NATIVE_LIB_BYTES / (1024 * 1024)} MB).")
-                                        }
-                                        output.write(buffer, 0, read)
-                                    }
-                                }
-                            }
-                            target.setReadOnly()
-                        }
-                        extracted = true
-                    }
+                val entries = zip.entries().toList().filter {
+                    !it.isDirectory && it.name.startsWith(prefix) && it.name.endsWith(".so")
                 }
-                if (extracted) break
+                if (entries.isEmpty()) continue
+                var totalBytes = 0L
+                for (entry in entries) {
+                    val libName = entry.name.substringAfterLast('/')
+                    require(libName.isNotBlank() && !libName.contains("/")) { "Invalid native library name." }
+                    // Hash the package entry first.
+                    val entryDigest = MessageDigest.getInstance("SHA-256")
+                    var entryBytes = 0L
+                    zip.getInputStream(entry).use { input ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            entryBytes += read
+                            require(entryBytes <= MAX_NATIVE_LIB_BYTES) {
+                                "Extension native library exceeds the maximum allowed size."
+                            }
+                            entryDigest.update(buffer, 0, read)
+                        }
+                    }
+                    totalBytes += entryBytes
+                    require(totalBytes <= MAX_TOTAL_NATIVE_BYTES) {
+                        "Extension native libraries exceed the total size limit."
+                    }
+                    val expectedHash = entryDigest.digest().joinToString("") { "%02x".format(it) }
+                    outDir.mkdirs()
+                    val target = File(outDir, libName)
+                    val existingHash = if (target.isFile) {
+                        ExtensionSecurityVerifier.computeSha256(target)
+                    } else null
+                    if (existingHash != expectedHash) {
+                        val tmp = File(outDir, "$libName.tmp")
+                        if (tmp.exists()) { tmp.setWritable(true); tmp.delete() }
+                        zip.getInputStream(entry).use { input ->
+                            tmp.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        check(ExtensionSecurityVerifier.computeSha256(tmp) == expectedHash) {
+                            "Native library hash mismatch after extraction."
+                        }
+                        if (target.exists()) { target.setWritable(true); target.delete() }
+                        check(tmp.renameTo(target)) { "Could not install native library." }
+                        target.setReadOnly()
+                    }
+                    extractedAny = true
+                }
+                if (extractedAny) break
             }
         }
-        return if (extracted) outDir.absolutePath else null
+        if (!extractedAny) return null
+        // Remove libraries from older package versions.
+        runCatching {
+            extRoot.listFiles { f -> f.isDirectory && f.name != pkgHash }
+                ?.forEach { dir ->
+                    dir.walkBottomUp().forEach { it.setWritable(true) }
+                    dir.deleteRecursively()
+                }
+        }
+        return outDir.absolutePath
     }
 
     fun invalidateStreamCache(track: Track) {
@@ -584,17 +791,25 @@ class ExtensionManager(
                 mediaUri = "gungun-extension://$extensionId/$originalId"
             )
             try {
-                val resolved = if (extension is EchoExtensionAdapter) {
-                    extension.resolveStreamWithHeaders(originalTrack)
-                } else {
-                    ResolvedStream(extension.resolveStreamUrl(originalTrack))
-                }
+                val resolved = withTimeoutOrNull(45_000L) {
+                    if (extension is EchoExtensionAdapter) {
+                        extension.resolveStreamWithHeaders(originalTrack)
+                    } else {
+                        ResolvedStream(extension.resolveStreamUrl(originalTrack))
+                    }
+                } ?: return@withContext OnlineResult.Error(
+                    message = "Source timed out while resolving the stream.",
+                    kind = OnlineErrorKind.TIMEOUT
+                )
                 val url = resolved.url.trim()
-                if (url.startsWith("https://")) {
+                val uri = runCatching { java.net.URI(url) }.getOrNull()
+                val isHttps = uri?.scheme.equals("https", ignoreCase = true) &&
+                    !uri?.host.isNullOrBlank() && uri?.userInfo == null
+                if (isHttps || resolved.rawProvider != null) {
                     OnlineResult.Success(resolved.copy(url = url))
                 } else {
                     OnlineResult.Error(
-                        message = "Extension returned no playable HTTPS stream URL.",
+                        message = "Extension returned no playable HTTPS or raw stream.",
                         kind = OnlineErrorKind.UNAVAILABLE
                     )
                 }
@@ -611,7 +826,7 @@ class ExtensionManager(
         withContext(Dispatchers.IO) {
             val adapter = loaded[sourceId] as? EchoExtensionAdapter ?: return@withContext emptyList()
             runCatching {
-                adapter.loadHomeShelves(limitPerShelf).map { shelf ->
+                (withTimeoutOrNull(EXTENSION_CALL_TIMEOUT_MS) { adapter.loadHomeShelves(limitPerShelf) } ?: emptyList()).map { shelf ->
                     shelf.copy(tracks = shelf.tracks.map { wrapTrack(sourceId, it) })
                 }
             }.getOrDefault(emptyList())
@@ -621,7 +836,7 @@ class ExtensionManager(
         withContext(Dispatchers.IO) {
             val adapter = loaded[sourceId] as? EchoExtensionAdapter ?: return@withContext emptyList()
             runCatching {
-                adapter.loadLibraryShelves(limitPerShelf).map { shelf ->
+                (withTimeoutOrNull(EXTENSION_CALL_TIMEOUT_MS) { adapter.loadLibraryShelves(limitPerShelf) } ?: emptyList()).map { shelf ->
                     shelf.copy(tracks = shelf.tracks.map { wrapTrack(sourceId, it) })
                 }
             }.getOrDefault(emptyList())
@@ -688,21 +903,41 @@ class ExtensionManager(
         return if (auth) OnlineErrorKind.UNAUTHORIZED else OnlineErrorKind.UNAVAILABLE
     }
 
-    /** Follows short-link redirects (spotify.link) to the final URL. */
+    /** Follows short-link redirects (spotify.link only) over HTTPS to the final URL. */
     private fun resolveRedirects(url: String): String {
-        if (!url.contains("spotify.link", ignoreCase = true)) return url
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+        if (host != "spotify.link") return url
         return runCatching {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0")
-                .build()
-            httpClient.newCall(request).execute().use { response -> response.request.url.toString() }
-        }.getOrDefault(url)
+            var current = ExtensionSecurityVerifier.validateDownloadUrl(url)
+            var hops = 0
+            while (true) {
+                val request = Request.Builder()
+                    .url(current)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .build()
+                val next = httpClient.newCall(request).execute().use { response ->
+                    if (response.code in 300..399) {
+                        check(++hops <= 5) { "Too many redirects." }
+                        response.header("Location")?.let {
+                            response.request.url.resolve(it)?.toString()
+                        } ?: error("Redirect had no target.")
+                    } else current
+                }
+                if (next == current) return@runCatching current
+                val host = runCatching { java.net.URI(next).host?.lowercase() }.getOrNull()
+                require(host == "open.spotify.com" || host == "spotify.link") {
+                    "Refusing redirect to unexpected host."
+                }
+                current = ExtensionSecurityVerifier.validateDownloadUrl(next)
+            }
+            @Suppress("UNREACHABLE_CODE") current
+        }.getOrElse { url }
     }
 
     private fun activeExtensions(sourceId: String? = null): List<GungunMusicExtension> {
         if (!sourceId.isNullOrBlank()) {
-            loaded[sourceId]?.let { return listOf(it) }
+            // A named source must never silently fall back to other sources.
+            return listOfNotNull(loaded[sourceId])
         }
         val orderedIds = _extensions.value.map { it.id }
         return orderedIds.mapNotNull { loaded[it] }
@@ -729,8 +964,12 @@ class ExtensionManager(
         if (!file.isFile) error("Extension file is missing: ${entity.fileName}")
         // Android 14+ forbids loading writable dex files via DexClassLoader.
         if (file.canWrite()) file.setReadOnly()
-        val nativeLibPath = runCatching { extractNativeLibs(file, entity.id) }.getOrNull()
+        val nativeLibPath = extractNativeLibs(file, entity.id)
         val optDir = File(optRoot, "${entity.id}_${System.currentTimeMillis()}").apply { mkdirs() }
+        runCatching {
+            optRoot.listFiles { f -> f.name.startsWith("${entity.id}_") && f != optDir }
+                ?.forEach { it.deleteRecursively() }
+        }
         val classLoader = DexClassLoader(file.absolutePath, optDir.absolutePath, nativeLibPath, context.classLoader)
         val clazz = classLoader.loadClass(entity.entryClass)
         when {
@@ -747,12 +986,15 @@ class ExtensionManager(
                 downloadInitReady = ready
                 downloadClient = dc
                 downloadExtId = entity.id
-                _downloadReady.value = true
                 scope.launch {
-                    runCatching { dc.onInitialize() }
-                        .onFailure { android.util.Log.e("ExtensionManager", "Download source init failed", it) }
-                    runCatching { dc.onExtensionSelected() }
-                    ready.complete(true)
+                    val ok = runCatching {
+                        dc.onInitialize()
+                        dc.onExtensionSelected()
+                    }.onFailure {
+                        android.util.Log.e("ExtensionManager", "Download source init failed (${it.javaClass.simpleName})")
+                    }.isSuccess
+                    _downloadReady.value = ok
+                    ready.complete(ok)
                 }
                 android.util.Log.i("ExtensionManager", "Loaded download source: ${entity.id}")
             }
@@ -782,6 +1024,69 @@ class ExtensionManager(
         }
     }
 
+    private fun verifyInstalledIntegrity(entity: ExtensionEntity) {
+        val file = File(extDir, entity.fileName).canonicalFile
+        if (file.parentFile != extDir.canonicalFile || !file.isFile) {
+            error("Extension file is missing or invalid: ${entity.fileName}")
+        }
+        val rawTrust = trustStore.getRaw(entity.id)
+        val pin = trustStore.getRecord(entity.id)
+        if (rawTrust != null && pin == null) {
+            error("Trust record for ${entity.id} is corrupted; refusing to load.")
+        }
+        if (pin == null) {
+            // Legacy install without a trust pin: quarantine, never execute.
+            // User must re-add the source so it goes through inspect + consent.
+            error("Extension ${entity.id} has no trust record; re-add the source to verify it.")
+        }
+        val actualSha256 = ExtensionSecurityVerifier.computeSha256(file)
+        if (!actualSha256.equals(pin.packageSha256, ignoreCase = true)) {
+            error("Extension integrity check failed for ${entity.id} (file modified on disk).")
+        }
+        val sig = ExtensionSecurityVerifier.verifySignatures(file, platformReader = platformApkSignatureReader)
+        val evaluation = ExtensionSecurityVerifier.evaluateTrustTransition(sig, pin)
+        if (!evaluation.isAllowed) {
+            error(evaluation.blockReason ?: "Extension signature check failed for ${entity.id}.")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readAndroidApkSignature(file: File): SignatureVerificationResult? {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val info = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: return null
+            val sigBytes: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo ?: return null
+                // Use current apkContentsSigners only (do not trust retired rotation history).
+                signingInfo.apkContentsSigners?.map { it.toByteArray() }.orEmpty()
+            } else {
+                info.signatures?.map { it.toByteArray() }.orEmpty()
+            }
+            if (sigBytes.isEmpty()) return null
+            val cf = java.security.cert.CertificateFactory.getInstance("X.509")
+            val certs = sigBytes.mapNotNull {
+                runCatching { cf.generateCertificate(it.inputStream()) as? X509Certificate }.getOrNull()
+            }
+            if (certs.isEmpty()) return null
+            val sha256List = certs.map {
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(it.encoded)
+                    .joinToString("") { b -> "%02x".format(b) }
+            }.sorted()
+            SignatureVerificationResult(
+                status = ExtensionSignatureStatus.VALID_UNTRUSTED,
+                signerSha256 = sha256List.joinToString(","),
+                signerDn = certs.first().subjectX500Principal?.name,
+                verifiedScheme = "APK v2/v3"
+            )
+        }.getOrNull()
+    }
+
     private suspend fun publish() {
         val entities = runCatching { dao.getAll() }.getOrDefault(emptyList())
         _extensions.value = entities
@@ -794,7 +1099,8 @@ class ExtensionManager(
                 entity.toInstalled(
                     supportsSignIn = (ext as? EchoExtensionAdapter)?.supportsWebViewLogin == true,
                     supportsLibrary = (ext as? EchoExtensionAdapter)?.supportsLibraryFeed == true,
-                    signedInUserName = user?.name?.takeIf { it.isNotBlank() }
+                    signedInUserName = user?.name?.takeIf { it.isNotBlank() },
+                    trust = trustStore.getRecord(entity.id)
                 )
             }
     }
@@ -812,10 +1118,21 @@ class ExtensionManager(
         // 1. Check Stereo-native manifest first.
         val gungunText = ZipFile(file).use { zip ->
             zip.getEntry(MANIFEST_NAME)?.let { entry ->
-                if (entry.size > MAX_MANIFEST_BYTES) {
-                    error("Extension manifest exceeds the maximum allowed size.")
+                zip.getInputStream(entry).use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(4096)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_MANIFEST_BYTES) {
+                            error("Extension manifest exceeds the maximum allowed size.")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
                 }
-                zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
             }
         }
         if (gungunText != null) {
@@ -857,7 +1174,8 @@ class ExtensionManager(
     private fun ExtensionEntity.toInstalled(
         supportsSignIn: Boolean = false,
         supportsLibrary: Boolean = false,
-        signedInUserName: String? = null
+        signedInUserName: String? = null,
+        trust: ExtensionTrustRecord? = null
     ) = InstalledExtension(
         id = id,
         name = name,
@@ -868,18 +1186,42 @@ class ExtensionManager(
         installedAtMs = installedAtMs,
         supportsSignIn = supportsSignIn,
         supportsLibrary = supportsLibrary,
-        signedInUserName = signedInUserName
+        signedInUserName = signedInUserName,
+        signatureStatus = trust?.signatureStatus ?: ExtensionSignatureStatus.UNSIGNED,
+        signerSha256 = trust?.signerSha256,
+        signerDn = trust?.signerDn,
+        packageSha256 = trust?.packageSha256
     )
 
+    /** Settings declared by an installed Echo source, with current values. */
+    suspend fun getExtensionSettings(sourceId: String): List<ExtensionSettingItem> =
+        withContext(Dispatchers.IO) {
+            (loaded[sourceId] as? EchoExtensionAdapter)?.settingItems().orEmpty()
+        }
+
+    suspend fun updateExtensionSetting(sourceId: String, item: ExtensionSettingItem) {
+        withContext(Dispatchers.IO) {
+            (loaded[sourceId] as? EchoExtensionAdapter)?.updateSetting(item)
+        }
+    }
+
+    suspend fun clickExtensionSetting(sourceId: String, key: String) {
+        withContext(Dispatchers.IO) {
+            (loaded[sourceId] as? EchoExtensionAdapter)?.clickSetting(key)
+        }
+    }
+
     companion object {
+        private const val EXTENSION_CALL_TIMEOUT_MS = 20_000L
+        private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
+        private const val MAX_TOTAL_NATIVE_BYTES = 100L * 1024L * 1024L
         const val MANIFEST_NAME = "gungun-extension.json"
         const val DISPLAY_NAME = "Stereo"
         const val DEFAULT_SOURCE_ID = "saavn_music"
         const val YOUTUBE_SOURCE_ID = "youtube_music"
         const val SPOTIFY_SOURCE_ID = "spotify"
-        const val SOURCE_RELEASE_BASE =
-            "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases/latest/download"
-        const val SPOTIFY_SOURCE_URL = "$SOURCE_RELEASE_BASE/spotify-source.eapk"
+        const val SOURCE_RELEASE_BASE = StereoSources.RELEASE_DOWNLOAD_BASE
+        const val SPOTIFY_SOURCE_URL = StereoSources.SPOTIFY_SOURCE_URL
         private const val MAX_PACKAGE_BYTES = 50L * 1024L * 1024L
         private const val MAX_ARCHIVE_ENTRIES = 5_000
         private const val MAX_UNCOMPRESSED_BYTES = 200L * 1024L * 1024L

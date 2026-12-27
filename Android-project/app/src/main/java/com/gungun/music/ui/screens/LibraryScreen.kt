@@ -22,7 +22,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
@@ -189,7 +189,7 @@ fun LibraryScreen(
                             )
                             GlassButton(
                                 text = "Playlists",
-                                icon = Icons.Rounded.QueueMusic,
+                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
                                 onClick = onOpenPlaylists,
                                 modifier = Modifier.weight(1f)
                             )
@@ -288,7 +288,7 @@ fun LibraryScreen(
                     item {
                         GlassButton(
                             text = "Manage Playlists",
-                            icon = Icons.Rounded.QueueMusic,
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             primary = true,
                             onClick = onOpenPlaylists,
                             modifier = Modifier

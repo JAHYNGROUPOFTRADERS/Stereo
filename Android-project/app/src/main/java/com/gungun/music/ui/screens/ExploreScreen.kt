@@ -54,7 +54,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,6 +74,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gungun.music.data.extension.ExtensionManager
+import com.gungun.music.data.extension.ExtensionSettingItem
+import com.gungun.music.data.extension.ExtensionSettingKind
 import com.gungun.music.domain.model.PlaybackState
 import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.Track
@@ -89,13 +94,11 @@ import com.gungun.music.ui.theme.GungunRadii
 import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
 
-private const val SOURCE_RELEASE_BASE =
-    "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases/latest/download"
-private const val DOWNLOAD_SOURCE_URL = "$SOURCE_RELEASE_BASE/download-source.eapk"
-private const val YOUTUBE_SOURCE_URL = "$SOURCE_RELEASE_BASE/youtube-source.eapk"
-private const val JIOSAAVN_SOURCE_URL = "$SOURCE_RELEASE_BASE/jiosaavn-source.eapk"
-private const val SPOTIFY_SOURCE_URL = "$SOURCE_RELEASE_BASE/spotify-source.eapk"
-private const val SOURCE_REPO_DISPLAY = "github.com/JAHYNGROUPOFTRADERS/Gungun-Sources"
+private const val DOWNLOAD_SOURCE_URL = com.gungun.music.data.extension.StereoSources.DOWNLOAD_SOURCE_URL
+private const val YOUTUBE_SOURCE_URL = com.gungun.music.data.extension.StereoSources.YOUTUBE_SOURCE_URL
+private const val JIOSAAVN_SOURCE_URL = com.gungun.music.data.extension.StereoSources.JIOSAAVN_SOURCE_URL
+private const val SPOTIFY_SOURCE_URL = com.gungun.music.data.extension.StereoSources.SPOTIFY_SOURCE_URL
+private const val SOURCE_REPO_DISPLAY = com.gungun.music.data.extension.StereoSources.REPO_DISPLAY
 
 private enum class YtFilterChip(val label: String) {
     ALL("All"),
@@ -130,6 +133,10 @@ fun ExploreScreen(
     onOpenCollection: (SourceCollection) -> Unit,
     onCloseCollection: () -> Unit,
     onDismissMessage: () -> Unit,
+    onOpenExtensionSettings: (String) -> Unit = {},
+    onCloseExtensionSettings: () -> Unit = {},
+    onUpdateExtensionSetting: (ExtensionSettingItem) -> Unit = {},
+    onClickExtensionSetting: (String) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val palette = GungunTheme.palette
@@ -166,29 +173,78 @@ fun ExploreScreen(
         )
     }
 
-    // Short consent before loading a source package.
-    onlineState.pendingInstall?.let {
+    // Verified security & permission consent dialog before loading any extension package.
+    onlineState.pendingInstall?.let { pending ->
+        val statusLabel = when (pending.signatureStatus) {
+            com.gungun.music.data.security.ExtensionSignatureStatus.TRUSTED_PINNED -> "Verified & Pinned Signer"
+            com.gungun.music.data.security.ExtensionSignatureStatus.VALID_UNTRUSTED -> "Valid Signature (Untrusted Publisher)"
+            com.gungun.music.data.security.ExtensionSignatureStatus.UNSIGNED -> "Unsigned Package"
+            com.gungun.music.data.security.ExtensionSignatureStatus.INVALID_SIGNATURE -> "Invalid Signature (Blocked)"
+        }
+        val statusColor = when (pending.signatureStatus) {
+            com.gungun.music.data.security.ExtensionSignatureStatus.TRUSTED_PINNED -> palette.success
+            com.gungun.music.data.security.ExtensionSignatureStatus.VALID_UNTRUSTED,
+            com.gungun.music.data.security.ExtensionSignatureStatus.UNSIGNED -> palette.warning
+            com.gungun.music.data.security.ExtensionSignatureStatus.INVALID_SIGNATURE -> palette.error
+        }
         AlertDialog(
             onDismissRequest = onCancelPendingInstall,
             containerColor = palette.surfaceCard,
-                    shape = RoundedCornerShape(GungunRadii.xl),
+            shape = RoundedCornerShape(GungunRadii.xl),
             title = {
                 Text(
-                    text = "Add source",
+                    text = if (pending.isUpdate) "Update ${pending.name}" else "Install ${pending.name}",
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.primaryText
                 )
             },
             text = {
-                Text(
-                    text = "Stereo will load this source to bring online music. Only add sources you trust.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondaryText
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "$statusLabel · v${pending.version} · ${pending.formatLabel}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = statusColor
+                    )
+                    pending.trustWarning?.let { warning ->
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.warning
+                        )
+                    }
+                    pending.signerDn?.let { dn ->
+                        Text(
+                            text = "Signer: $dn",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    pending.signerSha256?.let { fp ->
+                        Text(
+                            text = "Signer SHA-256: ${fp.take(16)}…${fp.takeLast(8)}",
+                            style = GungunMonoStyle,
+                            color = palette.secondaryText
+                        )
+                    }
+                    Text(
+                        text = "Package SHA-256: ${pending.sha256Hex.take(16)}…${pending.sha256Hex.takeLast(8)}",
+                        style = GungunMonoStyle,
+                        color = palette.secondaryText
+                    )
+                    if (pending.disclosedPermissions.isNotEmpty()) {
+                        Text(
+                            text = "Capabilities:\n" + pending.disclosedPermissions.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = onConfirmPendingInstall) {
-                    Text("Install", color = palette.accent)
+                    Text(if (pending.isUpdate) "Update" else "Install", color = palette.accent)
                 }
             },
             dismissButton = {
@@ -445,6 +501,16 @@ fun ExploreScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    IconButton(onClick = {
+                                        showManageDialog = false
+                                        onOpenExtensionSettings(ext.id)
+                                    }) {
+                                        Icon(
+                                            Icons.Rounded.Tune,
+                                            contentDescription = "Source settings",
+                                            tint = palette.accent
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -462,6 +528,43 @@ fun ExploreScreen(
             dismissButton = {
                 TextButton(onClick = { showManageDialog = false }) {
                     Text("Close", color = palette.secondaryText)
+                }
+            }
+        )
+    }
+
+    // Extension settings dialog (e.g. Spotify Client ID entry).
+    onlineState.settingsSourceId?.let { settingsSourceId ->
+        val sourceName = onlineState.extensions.firstOrNull { it.id == settingsSourceId }?.name
+            ?: "Source"
+        AlertDialog(
+            onDismissRequest = onCloseExtensionSettings,
+            containerColor = palette.surfaceCard,
+            shape = RoundedCornerShape(GungunRadii.xl),
+            title = { Text("$sourceName settings", color = palette.primaryText) },
+            text = {
+                when {
+                    onlineState.extensionSettingsLoading ->
+                        Text("Loading settings…", color = palette.secondaryText)
+                    onlineState.extensionSettings.isEmpty() ->
+                        Text("This source has no settings.", color = palette.secondaryText)
+                    else -> LazyColumn(
+                        modifier = Modifier.heightIn(max = 480.dp),
+                        verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
+                    ) {
+                        items(onlineState.extensionSettings, key = { it.key + it.kind.name }) { item ->
+                            ExtensionSettingRow(
+                                item = item,
+                                onUpdate = onUpdateExtensionSetting,
+                                onClick = { onClickExtensionSetting(item.key) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onCloseExtensionSettings) {
+                    Text("Done", color = palette.accent)
                 }
             }
         )
@@ -1285,5 +1388,103 @@ private fun YouTubeSquareCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+
+@Composable
+private fun ExtensionSettingRow(
+    item: ExtensionSettingItem,
+    onUpdate: (ExtensionSettingItem) -> Unit,
+    onClick: () -> Unit
+) {
+    val palette = GungunTheme.palette
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (item.kind == ExtensionSettingKind.CATEGORY) {
+            Text(item.title, style = MaterialTheme.typography.titleMedium, color = palette.accent)
+            return@Column
+        }
+        Text(item.title, style = MaterialTheme.typography.titleSmall, color = palette.primaryText)
+        item.summary?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+        }
+        when (item.kind) {
+            ExtensionSettingKind.TEXT -> {
+                var text by remember(item.key, item.textValue) { mutableStateOf(item.textValue) }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = palette.primaryText,
+                        unfocusedTextColor = palette.primaryText,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.secondaryText
+                    )
+                )
+                TextButton(onClick = { onUpdate(item.copy(textValue = text)) }) {
+                    Text("Save", color = palette.accent)
+                }
+            }
+            ExtensionSettingKind.SWITCH -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = item.boolValue,
+                    onCheckedChange = { onUpdate(item.copy(boolValue = it)) }
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (item.boolValue) "On" else "Off", color = palette.secondaryText)
+            }
+            ExtensionSettingKind.LIST -> item.entryTitles.forEachIndexed { index, title ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onUpdate(item.copy(selectedIndices = setOf(index)))
+                    }
+                ) {
+                    RadioButton(
+                        selected = index in item.selectedIndices,
+                        onClick = { onUpdate(item.copy(selectedIndices = setOf(index))) }
+                    )
+                    Text(title, color = palette.primaryText)
+                }
+            }
+            ExtensionSettingKind.MULTIPLE_CHOICE -> item.entryTitles.forEachIndexed { index, title ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        val next = item.selectedIndices.toMutableSet()
+                        if (index in next) next.remove(index) else next.add(index)
+                        onUpdate(item.copy(selectedIndices = next))
+                    }
+                ) {
+                    Checkbox(
+                        checked = index in item.selectedIndices,
+                        onCheckedChange = { checked ->
+                            val next = item.selectedIndices.toMutableSet()
+                            if (checked) next.add(index) else next.remove(index)
+                            onUpdate(item.copy(selectedIndices = next))
+                        }
+                    )
+                    Text(title, color = palette.primaryText)
+                }
+            }
+            ExtensionSettingKind.SLIDER -> {
+                var value by remember(item.key, item.intValue) {
+                    mutableStateOf(item.intValue.toFloat())
+                }
+                Text(value.toInt().toString(), color = palette.secondaryText)
+                Slider(
+                    value = value,
+                    onValueChange = { value = it },
+                    onValueChangeFinished = { onUpdate(item.copy(intValue = value.toInt())) },
+                    valueRange = item.rangeFrom.toFloat()..item.rangeTo.toFloat()
+                )
+            }
+            ExtensionSettingKind.ACTION -> TextButton(onClick = onClick) {
+                Text(item.title, color = palette.accent)
+            }
+            ExtensionSettingKind.CATEGORY -> Unit
+        }
     }
 }

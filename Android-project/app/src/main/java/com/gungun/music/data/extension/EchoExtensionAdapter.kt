@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.CookieManager
 import com.gungun.music.data.security.SecureCredentialStore
+import com.gungun.music.domain.model.RawStreamProvider
 import com.gungun.music.domain.model.ResolvedStream
 import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.SourceShelf
@@ -31,6 +32,15 @@ import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.common.models.User
+import dev.brahmkshatriya.echo.common.clients.SettingsChangeListenerClient
+import dev.brahmkshatriya.echo.common.settings.Setting
+import dev.brahmkshatriya.echo.common.settings.SettingCategory
+import dev.brahmkshatriya.echo.common.settings.SettingList
+import dev.brahmkshatriya.echo.common.settings.SettingMultipleChoice
+import dev.brahmkshatriya.echo.common.settings.SettingOnClick
+import dev.brahmkshatriya.echo.common.settings.SettingSlider
+import dev.brahmkshatriya.echo.common.settings.SettingSwitch
+import dev.brahmkshatriya.echo.common.settings.SettingTextInput
 import dev.brahmkshatriya.echo.common.settings.Settings
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,6 +114,103 @@ class EchoExtensionAdapter(
         return (client as? LoginClient.WebView)?.webViewRequest
     }
 
+    /** Settings this source declares (e.g. Spotify Client ID), with current values. */
+    suspend fun settingItems(): List<ExtensionSettingItem> {
+        ensureInitialized()
+        val store = credentialStore
+        val declared = runCatching { client.getSettingItems() }.getOrDefault(emptyList())
+        val out = mutableListOf<ExtensionSettingItem>()
+        fun addAll(items: List<Setting>) {
+            for (item in items) {
+                when (item) {
+                    is SettingCategory -> {
+                        out += ExtensionSettingItem(item.key, item.title, null, ExtensionSettingKind.CATEGORY)
+                        addAll(item.items)
+                    }
+                    is SettingTextInput -> out += ExtensionSettingItem(
+                        key = item.key, title = item.title, summary = item.summary,
+                        kind = ExtensionSettingKind.TEXT,
+                        textValue = store?.getString(item.key) ?: item.defaultValue.orEmpty()
+                    )
+                    is SettingSwitch -> out += ExtensionSettingItem(
+                        key = item.key, title = item.title, summary = item.summary,
+                        kind = ExtensionSettingKind.SWITCH,
+                        boolValue = store?.getBoolean(item.key) ?: item.defaultValue
+                    )
+                    is SettingList -> {
+                        val current = store?.getString(item.key)
+                        val idx = item.entryValues.indexOf(current)
+                            .takeIf { it >= 0 } ?: item.defaultEntryIndex ?: 0
+                        out += ExtensionSettingItem(
+                            key = item.key, title = item.title, summary = item.summary,
+                            kind = ExtensionSettingKind.LIST,
+                            entryTitles = item.entryTitles, entryValues = item.entryValues,
+                            selectedIndices = setOf(idx)
+                        )
+                    }
+                    is SettingSlider -> out += ExtensionSettingItem(
+                        key = item.key, title = item.title, summary = item.summary,
+                        kind = ExtensionSettingKind.SLIDER,
+                        intValue = store?.getInt(item.key) ?: item.defaultValue ?: item.from,
+                        rangeFrom = item.from, rangeTo = item.to
+                    )
+                    is SettingMultipleChoice -> {
+                        val stored = store?.getStringSet(item.key)
+                        val selected = if (stored != null) {
+                            item.entryValues.mapIndexedNotNull { i, v -> i.takeIf { v in stored } }.toSet()
+                        } else item.defaultEntryIndices
+                        out += ExtensionSettingItem(
+                            key = item.key, title = item.title, summary = item.summary,
+                            kind = ExtensionSettingKind.MULTIPLE_CHOICE,
+                            entryTitles = item.entryTitles, entryValues = item.entryValues,
+                            selectedIndices = selected
+                        )
+                    }
+                    is SettingOnClick -> out += ExtensionSettingItem(
+                        key = item.key, title = item.title, summary = item.summary,
+                        kind = ExtensionSettingKind.ACTION
+                    )
+                    else -> Unit
+                }
+            }
+        }
+        addAll(declared)
+        return out
+    }
+
+    suspend fun updateSetting(item: ExtensionSettingItem) {
+        val store = credentialStore ?: return
+        when (item.kind) {
+            ExtensionSettingKind.TEXT -> store.putString(item.key, item.textValue.trim())
+            ExtensionSettingKind.SWITCH -> store.putBoolean(item.key, item.boolValue)
+            ExtensionSettingKind.SLIDER -> store.putInt(item.key, item.intValue)
+            ExtensionSettingKind.LIST -> item.selectedIndices.firstOrNull()
+                ?.let { idx -> item.entryValues.getOrNull(idx)?.let { store.putString(item.key, it) } }
+            ExtensionSettingKind.MULTIPLE_CHOICE -> store.putStringSet(
+                item.key,
+                item.selectedIndices.mapNotNull { item.entryValues.getOrNull(it) }.toSet()
+            )
+            else -> return
+        }
+        resolvedStreamCache.clear()
+        (client as? SettingsChangeListenerClient)?.let { listener ->
+            runCatching { listener.onSettingsChanged(SecureEchoSettings(store), item.key) }
+        }
+    }
+
+    suspend fun clickSetting(key: String) {
+        ensureInitialized()
+        val declared = runCatching { client.getSettingItems() }.getOrDefault(emptyList())
+        fun find(items: List<Setting>): SettingOnClick? {
+            for (item in items) {
+                if (item is SettingOnClick && item.key == key) return item
+                if (item is SettingCategory) find(item.items)?.let { return it }
+            }
+            return null
+        }
+        find(declared)?.onClick?.invoke()
+    }
+
     suspend fun setLoginUser(user: User?) {
         ensureInitialized()
         val loginClient = client as? LoginClient ?: return
@@ -114,6 +221,8 @@ class EchoExtensionAdapter(
             clearScopedCookies()
         }
     }
+
+    fun clearCookiesForUninstall() = clearScopedCookies()
 
     private fun clearScopedCookies() {
         runCatching {
@@ -239,7 +348,7 @@ class EchoExtensionAdapter(
         val nowWallMs = System.currentTimeMillis()
         resolvedStreamCache[track.id]?.let { cached ->
             if (cached.expiresAtMs > nowWallMs) {
-                Log.d("GungunPerf", "[$id] resolve cache hit for \"${track.title}\" (0 ms)")
+                Log.d("StereoPerf", "[$id] resolve cache hit (0 ms)")
                 return cached.stream
             } else {
                 resolvedStreamCache.remove(track.id)
@@ -253,7 +362,7 @@ class EchoExtensionAdapter(
 
         val cachedEchoTrack = echoTrackCache[track.id]
         val loadedTrack = if (cachedEchoTrack != null && cachedEchoTrack.streamables.isNotEmpty()) {
-            Log.d("GungunPerf", "[$id] loadTrack cache hit for \"${track.title}\"")
+            Log.d("StereoPerf", "[$id] loadTrack cache hit")
             cachedEchoTrack
         } else {
             val t0 = SystemClock.elapsedRealtime()
@@ -263,7 +372,7 @@ class EchoExtensionAdapter(
             )
             val fetched = trackClient.loadTrack(echoTrack, isDownload = false)
             echoTrackCache[track.id] = fetched
-            Log.d("GungunPerf", "[$id] loadTrack took ${SystemClock.elapsedRealtime() - t0} ms for \"${track.title}\"")
+            Log.d("StereoPerf", "[$id] loadTrack took ${SystemClock.elapsedRealtime() - t0} ms")
             fetched
         }
 
@@ -294,6 +403,26 @@ class EchoExtensionAdapter(
                                 .thenByDescending { it.quality }
                         )
                         .firstOrNull()
+                    if (bestHttp == null) {
+                        val raw = media.sources
+                            .filterIsInstance<Streamable.Source.Raw>()
+                            .filter { !it.isVideo && !it.isLive }
+                            .maxByOrNull { it.quality }
+                        if (raw != null) {
+                            val provider = raw.streamProvider
+                            val resolved = ResolvedStream(
+                                url = "stereo-raw://$id/${java.util.UUID.randomUUID()}",
+                                rawProvider = RawStreamProvider { position, length ->
+                                    provider.provide(position, length)
+                                }
+                            )
+                            resolvedStreamCache[track.id] = CachedStream(
+                                stream = resolved,
+                                expiresAtMs = System.currentTimeMillis() + 30L * 60L * 1000L
+                            )
+                            return resolved
+                        }
+                    }
                     if (bestHttp != null) {
                         val resolved = ResolvedStream(
                             url = bestHttp.request.url,
@@ -304,16 +433,16 @@ class EchoExtensionAdapter(
                             expiresAtMs = System.currentTimeMillis() + 30L * 60L * 1000L
                         )
                         Log.d(
-                            "GungunPerf",
+                            "StereoPerf",
                             "[$id] loadStreamableMedia #$idx (q=${streamable.quality}) took ${SystemClock.elapsedRealtime() - t1} ms, total=${SystemClock.elapsedRealtime() - totalStart} ms"
                         )
                         return resolved
                     }
                 }
-                Log.d("GungunPerf", "[$id] loadStreamableMedia #$idx returned no HTTP audio (${SystemClock.elapsedRealtime() - t1} ms)")
+                Log.d("StereoPerf", "[$id] loadStreamableMedia #$idx returned no HTTP audio (${SystemClock.elapsedRealtime() - t1} ms)")
             } catch (t: Throwable) {
                 lastError = t
-                Log.w("GungunPerf", "[$id] loadStreamableMedia #$idx failed after ${SystemClock.elapsedRealtime() - t1} ms: ${t.message}")
+                Log.w("StereoPerf", "[$id] loadStreamableMedia #$idx failed after ${SystemClock.elapsedRealtime() - t1} ms (${t.javaClass.simpleName})")
             }
         }
         throw IllegalStateException(
@@ -804,172 +933,6 @@ class EchoExtensionAdapter(
         override fun getBoolean(key: String): Boolean? = store.getBoolean(key)
         override fun putBoolean(key: String, value: Boolean?) {
             store.putBoolean(key, value)
-        }
-    }
-}
-
-/** Parsed metadata from an Echo `.eapk` / `.apk` binary `AndroidManifest.xml`. */
-data class EchoManifestMeta(
-    val id: String,
-    val name: String,
-    val version: String,
-    val entryClass: String,
-    val description: String?
-)
-
-/**
- * Extracts Echo `<meta-data>` entries from an `.eapk` archive's binary `AndroidManifest.xml`
- * without needing external APK parsing libraries.
- */
-object EchoManifestParser {
-    private const val MAX_MANIFEST_BYTES = 5L * 1024L * 1024L
-    private const val CHUNK_STRING_POOL = 0x0001
-    private const val CHUNK_START_ELEMENT = 0x0102
-    private const val TYPE_STRING = 0x03
-
-    fun parse(file: File): EchoManifestMeta? {
-        val bytes = ZipFile(file).use { zip ->
-            val entry = zip.getEntry("AndroidManifest.xml") ?: return null
-            if (entry.size > MAX_MANIFEST_BYTES) return null
-            zip.getInputStream(entry).use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                var total = 0L
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_MANIFEST_BYTES) return null
-                    out.write(buffer, 0, read)
-                }
-                out.toByteArray()
-            }
-        }
-        if (bytes.size < 8) return null
-
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val strings = ArrayList<String>()
-        val meta = HashMap<String, String>()
-        var packageName: String? = null
-
-        var offset = 8
-        while (offset + 8 <= bytes.size) {
-            val chunkType = buf.getShort(offset).toInt() and 0xFFFF
-            val headerSize = buf.getShort(offset + 2).toInt() and 0xFFFF
-            val chunkSize = buf.getInt(offset + 4)
-            if (chunkSize <= 0 || offset + chunkSize > bytes.size) break
-
-            when (chunkType) {
-                CHUNK_STRING_POOL -> {
-                    parseStringPool(bytes, buf, offset, headerSize, strings)
-                }
-                CHUNK_START_ELEMENT -> {
-                    if (offset + 28 <= bytes.size) {
-                        val nameIdx = buf.getInt(offset + 20)
-                        val attrStart = buf.getShort(offset + 24).toInt() and 0xFFFF
-                        val attrSize = buf.getShort(offset + 26).toInt() and 0xFFFF
-                        val attrCount = buf.getShort(offset + 28).toInt() and 0xFFFF
-                        val tag = strings.getOrNull(nameIdx)
-
-                        if (tag == "manifest" || tag == "meta-data") {
-                            val attrs = HashMap<String, String>()
-                            for (i in 0 until attrCount) {
-                                val aOff = offset + 16 + attrStart + i * attrSize
-                                if (aOff + 20 > bytes.size) break
-                                val attrNameIdx = buf.getInt(aOff + 4)
-                                val rawValIdx = buf.getInt(aOff + 8)
-                                val dataType = bytes[aOff + 15].toInt() and 0xFF
-                                val dataVal = buf.getInt(aOff + 16)
-                                val key = strings.getOrNull(attrNameIdx) ?: continue
-                                val value = when {
-                                    rawValIdx in strings.indices -> strings[rawValIdx]
-                                    dataType == TYPE_STRING && dataVal in strings.indices -> strings[dataVal]
-                                    else -> dataVal.toString()
-                                }
-                                attrs[key] = value
-                            }
-                            if (tag == "manifest") {
-                                packageName = attrs["package"]
-                            } else if (tag == "meta-data") {
-                                val k = attrs["name"]
-                                val v = attrs["value"]
-                                if (!k.isNullOrBlank() && v != null) {
-                                    meta[k] = v
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            offset += chunkSize
-        }
-
-        val entryClass = meta["class"]?.trim().orEmpty()
-        if (entryClass.isBlank()) return null
-
-        val rawId = meta["id"]?.trim().orEmpty()
-            .ifBlank { packageName?.substringAfterLast('.')?.trim().orEmpty() }
-            .lowercase()
-            .replace(Regex("[^a-z0-9._-]"), "_")
-        if (!rawId.matches(Regex("^[a-z0-9][a-z0-9._-]{1,40}$"))) return null
-
-        val name = meta["name"]?.trim().orEmpty().ifBlank { rawId }
-        val version = meta["version"]?.trim().orEmpty().ifBlank { "1.0.0" }
-        val description = meta["description"]?.trim()?.takeIf { it.isNotEmpty() }
-
-        return EchoManifestMeta(
-            id = rawId,
-            name = name,
-            version = version,
-            entryClass = entryClass,
-            description = description
-        )
-    }
-
-    private fun parseStringPool(
-        bytes: ByteArray,
-        buf: ByteBuffer,
-        offset: Int,
-        headerSize: Int,
-        out: MutableList<String>
-    ) {
-        if (offset + 28 > bytes.size) return
-        val stringCount = buf.getInt(offset + 8)
-        val flags = buf.getInt(offset + 16)
-        val stringsStart = buf.getInt(offset + 20)
-        val isUtf8 = (flags and 0x100) != 0
-
-        for (i in 0 until stringCount) {
-            val idxPos = offset + headerSize + i * 4
-            if (idxPos + 4 > bytes.size) break
-            var sOff = offset + stringsStart + buf.getInt(idxPos)
-            if (sOff < 0 || sOff >= bytes.size) {
-                out += ""
-                continue
-            }
-            val str = if (isUtf8) {
-                val u16Len = bytes[sOff].toInt() and 0xFF
-                sOff += if (u16Len and 0x80 != 0) 2 else 1
-                var byteLen = bytes[sOff].toInt() and 0xFF
-                sOff += 1
-                if (byteLen and 0x80 != 0 && sOff < bytes.size) {
-                    byteLen = ((byteLen and 0x7F) shl 8) or (bytes[sOff].toInt() and 0xFF)
-                    sOff += 1
-                }
-                val end = (sOff + byteLen).coerceAtMost(bytes.size)
-                String(bytes, sOff, (end - sOff).coerceAtLeast(0), Charsets.UTF_8)
-            } else {
-                var u16Len = buf.getShort(sOff).toInt() and 0xFFFF
-                sOff += 2
-                if (u16Len and 0x8000 != 0 && sOff + 2 <= bytes.size) {
-                    u16Len = ((u16Len and 0x7FFF) shl 16) or (buf.getShort(sOff).toInt() and 0xFFFF)
-                    sOff += 2
-                }
-                val byteLen = u16Len * 2
-                val end = (sOff + byteLen).coerceAtMost(bytes.size)
-                String(bytes, sOff, (end - sOff).coerceAtLeast(0), Charsets.UTF_16LE)
-            }
-            out += str
         }
     }
 }

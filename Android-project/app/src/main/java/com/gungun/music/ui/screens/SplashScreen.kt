@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gungun.music.R
@@ -102,7 +103,7 @@ fun SplashScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_gungun_logo),
-                    contentDescription = "Stereo logo",
+                    contentDescription = stringResource(R.string.cd_app_logo),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(116.dp)
@@ -111,13 +112,13 @@ fun SplashScreen(
             }
             Spacer(modifier = Modifier.height(GungunSpacing.lg))
             Text(
-                text = "Stereo",
+                text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.displayLarge,
                 color = palette.primaryText
             )
             Spacer(modifier = Modifier.height(GungunSpacing.xs))
             Text(
-                text = "Your Music. Your Mood. Your Rules.",
+                text = stringResource(R.string.app_tagline),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.secondaryText,
                 textAlign = TextAlign.Center

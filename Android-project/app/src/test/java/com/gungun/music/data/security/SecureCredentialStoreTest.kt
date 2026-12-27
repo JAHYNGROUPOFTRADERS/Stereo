@@ -158,4 +158,23 @@ class SecureCredentialStoreTest {
         assertTrue(store.putString("k", null))
         assertNull(store.getString("k"))
     }
+
+    @Test
+    fun legacySharedKeyValue_isMigratedToPerExtensionKeyOnRead() {
+        val legacyCipher = ReversibleTestCipher().apply { keyVersion = 1 }
+        val primaryCipher = ReversibleTestCipher().apply { keyVersion = 2 }
+        val secure = InMemoryBackend()
+        secure.putString("client_id", legacyCipher.encrypt("my-client-id"))
+        val store = SecureCredentialStore(
+            secureBackend = secure,
+            legacyBackend = null,
+            cipher = primaryCipher,
+            namespace = "spotify",
+            legacyCipher = legacyCipher
+        )
+        assertEquals("my-client-id", store.getString("client_id"))
+        // Re-encrypted under the per-extension key: primary alone can now read it.
+        val migrated = SecureCredentialStore(secure, null, primaryCipher, namespace = "spotify")
+        assertEquals("my-client-id", migrated.getString("client_id"))
+    }
 }

@@ -88,7 +88,7 @@ Stereo deliberately ships **without** any built-in online music provider or embe
 
 1. **Install** — Open **Explore → Add source** and pick a compatible extension package (`.eapk`, `.apk`, `.jar`, or `.zip`). `ExtensionManager` copies it to app-private storage, validates `gungun-extension.json`, loads it via `DexClassLoader`, and registers it in Room (`extensions` table).
 2. **Browse & Search** — `getTrending()` and `search()` across active extensions are merged into the feed with namespaced IDs (`ext_<extensionId>_<originalId>`).
-3. **Resolve & Stream** — Before playback, `GungunPlayerManager` calls `resolveStreamUrl(track)` to obtain a fresh HTTPS URL and hands it directly to **Media3 ExoPlayer**. Stream URLs are never persisted in the database.
+3. **Resolve & Stream** — Before playback, `GungunPlayerManager` calls `resolveStreamUrl(track)` to obtain a fresh HTTPS URL and hands it directly to **Media3 ExoPlayer** (HTTPS and Echo Raw byte streams supported). Stream URLs are never persisted in the database.
 
 > **Security Note:** Extension code runs inside the app process with Stereo's network and storage permissions. Only install extension packages from sources you trust.
 
@@ -105,11 +105,11 @@ For the full specification, see [docs/EXTENSIONS.md](docs/EXTENSIONS.md) and [do
 | **Audio Engine** | AndroidX Media3 (ExoPlayer, Session, UI) | `1.11.0` |
 | **Database** | Room (Runtime, KTX, KSP Compiler) | `2.8.5` |
 | **Navigation** | Navigation Compose | `2.10.2` |
-| **Async / Background** | Kotlin Coroutines / WorkManager | `1.11.0` / `2.12.0` |
-| **Networking & Images** | Retrofit (Gson) / Coil 3 (Compose + OkHttp) | `3.0.0` / `3.7.0` |
+| **Async / Background** | Kotlin Coroutines | `1.11.0` |
+| **Networking & Images** | OkHttp (via Coil) / Gson / Coil 3 | `2.13.1` / `3.7.0` |
 | **Preferences** | DataStore Preferences | `1.2.1` |
 | **Extension API** | `dev.brahmkshatriya.echo:common-android` | `1.0.0` |
-| **SDK Targets** | `minSdk 26` / `compileSdk 37` / `targetSdk 37` | Java 17 |
+| **SDK Targets** | `minSdk 26` / `compileSdk 36` / `targetSdk 36` | Java 17 |
 
 ---
 
@@ -137,7 +137,7 @@ To run unit tests:
 ## Repository Structure
 
 ```text
-Gungun/
+Stereo/
 ├── logo.png                          # Official Stereo app icon & README logo
 ├── README.md                         # Project overview & 18 device screenshots
 ├── Android-project/                  # Jetpack Compose + Media3 Android app
@@ -159,6 +159,10 @@ Gungun/
 ```
 
 ---
+
+## License
+
+Stereo is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE). Third-party dependencies keep their own licenses; see the in-app Open Source Licenses screen.
 
 ## Documentation
 

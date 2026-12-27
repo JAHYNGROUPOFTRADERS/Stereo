@@ -1,0 +1,86 @@
+<resources>
+    <string name="app_name">Stereo</string>
+    <string name="app_tagline">आपका संगीत। आपका मूड। आपके नियम।</string>
+    <string name="cd_app_logo">स्टीरियो लोगो</string>
+
+    <!-- Navigation -->
+    <string name="tab_explore">एक्सप्लोर</string>
+    <string name="tab_search">खोजें</string>
+    <string name="tab_settings">सेटिंग्स</string>
+    <string name="tab_account">खाता</string>
+
+    <!-- Splash & Onboarding -->
+    <string name="onboarding_welcome">Stereo में आपका स्वागत है</string>
+    <string name="onboarding_name_label">आपका नाम</string>
+    <string name="onboarding_name_placeholder">अपना नाम लिखें</string>
+    <string name="action_continue">आगे बढ़ें</string>
+
+    <!-- Common Actions -->
+    <string name="action_cancel">रद्द करें</string>
+    <string name="action_save">सहेजें</string>
+    <string name="action_install">इंस्टॉल करें</string>
+    <string name="action_update">अपडेट करें</string>
+    <string name="action_back">वापस</string>
+    <string name="action_play_pause">चलाएँ या रोकें</string>
+    <string name="action_next">अगला गाना</string>
+    <string name="action_previous">पिछला गाना</string>
+    <string name="action_add_to_queue">कतार में जोड़ें</string>
+    <string name="action_download">डाउनलोड करें</string>
+    <string name="action_guide">गाइड</string>
+
+    <!-- Settings -->
+    <string name="settings_title">सेटिंग्स</string>
+    <string name="settings_subtitle">ग्लास, ध्वनि और लाइब्रेरी को अपने अनुसार ढालें।</string>
+    <string name="settings_playback">प्लेबैक</string>
+    <string name="settings_gapless">गैपलेस प्लेबैक</string>
+    <string name="settings_crossfade">क्रॉसफ़ेड</string>
+    <string name="settings_crossfade_off">बंद</string>
+    <string name="settings_keep_screen_on">गाना चलते समय स्क्रीन चालू रखें</string>
+    <string name="settings_library_storage">लाइब्रेरी और स्टोरेज</string>
+    <string name="settings_indexed_tracks">जुड़े हुए स्थानीय गाने</string>
+    <string name="settings_device_audio_size">ऑडियो फ़ाइलों का आकार</string>
+    <string name="settings_rescan_music">डिवाइस का संगीत फिर से स्कैन करें</string>
+    <string name="settings_privacy">गोपनीयता</string>
+    <string name="settings_privacy_body">कोई विज्ञापन नहीं, कोई ट्रैकर नहीं, और किसी खाते की मजबूरी नहीं। लाइब्रेरी डेटा, इतिहास, सेटिंग्स, क्रेडेंशियल और WebView कुकीज़ डिवाइस पर ही रहती हैं और क्लाउड बैकअप तथा डिवाइस ट्रांसफ़र से बाहर रखी जाती हैं।</string>
+    <string name="settings_export_diagnostics">स्थानीय डायग्नोस्टिक्स निर्यात करें (JSON)</string>
+    <string name="settings_clear_history">सुनने का इतिहास साफ़ करें</string>
+    <string name="settings_open_source_licenses">ओपन सोर्स लाइसेंस</string>
+    <string name="settings_sources_guide">स्रोत गाइड</string>
+    <string name="settings_sources_guide_body">%1$s GitHub रिलीज़ पेज से Stereo एक्सटेंशन स्रोत (.eapk) डाउनलोड करें, फिर एक्सप्लोर टैब में इंस्टॉल करें।</string>
+
+    <!-- Account -->
+    <string name="account_title">खाता</string>
+    <string name="account_edit_profile">प्रोफ़ाइल संपादित करें</string>
+    <string name="account_default_name">संगीत प्रेमी</string>
+    <string name="account_age_format">आयु: %1$s</string>
+    <string name="account_version_format">संस्करण %1$s</string>
+    <string name="account_bio_hint">अपनी आयु और परिचय जोड़ने के लिए पेंसिल आइकन दबाएँ।</string>
+    <string name="account_name_label">नाम</string>
+    <string name="account_age_label">आयु</string>
+    <string name="account_bio_label">परिचय</string>
+    <string name="account_bio_placeholder">अपने बारे में कुछ लिखें…</string>
+
+    <!-- Audio & Library Features -->
+    <string name="feature_equalizer">इक्वलाइज़र</string>
+    <string name="feature_loudness">लाउडनेस नॉर्मलाइज़ेशन</string>
+    <string name="feature_speed">प्लेबैक गति</string>
+    <string name="feature_pitch">पिच</string>
+    <string name="feature_skip_silence">चुप्पी छोड़ें</string>
+    <string name="feature_lyrics">बोल (Lyrics)</string>
+    <string name="feature_duplicates">डुप्लीकेट गाने</string>
+    <string name="feature_stats">सुनने के आँकड़े</string>
+    <string name="feature_m3u_import">M3U प्लेलिस्ट आयात करें</string>
+    <string name="feature_m3u_export">M3U प्लेलिस्ट निर्यात करें</string>
+
+    <!-- Extension Security -->
+    <string name="ext_status_trusted">सत्यापित और पिन किया गया साइनर</string>
+    <string name="ext_status_untrusted">वैध हस्ताक्षर (अविश्वसनीय प्रकाशक)</string>
+    <string name="ext_status_unsigned">बिना हस्ताक्षर का पैकेज</string>
+    <string name="ext_status_invalid">अमान्य हस्ताक्षर (रोका गया)</string>
+    <string name="settings_backup_body">बैकअप में प्लेलिस्ट, पसंदीदा गाने और सेटिंग्स होती हैं। पासवर्ड, कुकीज़ और एक्सटेंशन फ़ाइलें कभी शामिल नहीं होतीं। पुराना बिल्ड हटाने से पहले बैकअप निर्यात करें।</string>
+    <string name="settings_export_backup">बैकअप निर्यात करें (प्लेलिस्ट और सेटिंग्स)</string>
+    <string name="settings_import_backup">बैकअप आयात करें</string>
+    <string name="source_settings">स्रोत सेटिंग्स</string>
+    <string name="source_settings_loading">सेटिंग्स लोड हो रही हैं…</string>
+    <string name="source_settings_empty">इस स्रोत की कोई सेटिंग नहीं है।</string>
+</resources>

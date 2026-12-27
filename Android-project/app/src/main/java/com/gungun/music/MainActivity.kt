@@ -130,6 +130,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
     val totalSizeBytes by viewModel.totalSizeBytes.collectAsState()
     val onlineState by viewModel.onlineState.collectAsState()
     val loginRequest by viewModel.loginRequest.collectAsState()
+    val backupMessage by viewModel.backupMessage.collectAsState()
 
     val darkTheme = when (settings.themeMode) {
         GungunThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -165,6 +166,27 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
             viewModel.scanLocalMusic()
         }
     }
+
+    val diagnosticsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val report = viewModel.buildDiagnosticsJson()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(report.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) viewModel.exportBackup(uri) }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.importBackup(uri) }
 
     fun requestPermissions() {
         val perms = buildList {
@@ -260,6 +282,10 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             onOpenCollection = viewModel::openCollection,
                             onCloseCollection = viewModel::closeCollection,
                             onDismissMessage = viewModel::dismissOnlineMessage,
+                            onOpenExtensionSettings = viewModel::openExtensionSettings,
+                            onCloseExtensionSettings = viewModel::closeExtensionSettings,
+                            onUpdateExtensionSetting = viewModel::updateExtensionSetting,
+                            onClickExtensionSetting = viewModel::clickExtensionSetting,
                             contentPadding = PaddingValues(bottom = contentBottomPadding)
                         )
                     }
@@ -297,10 +323,15 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             onSetKeepScreenOn = viewModel::setKeepScreenOn,
                             onSetDynamicAlbumTint = viewModel::setDynamicAlbumTint,
                             onSetGaplessPlayback = viewModel::setGaplessPlayback,
+                            onSetCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                             onScanLibrary = { if (hasAudioPermission) viewModel.scanLocalMusic() else requestPermissions() },
                             onClearHistory = viewModel::clearListeningHistory,
                             onOpenSmartShuffle = { navController.navigate("smart_shuffle") },
                             onOpenLicenses = { navController.navigate("open_source_licenses") },
+                            onExportDiagnostics = { diagnosticsLauncher.launch("stereo-diagnostics.json") },
+                            onExportBackup = { backupExportLauncher.launch("stereo-backup.json") },
+                            onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                            backupMessage = backupMessage,
                             contentPadding = PaddingValues(bottom = contentBottomPadding)
                         )
                     }

@@ -1,16 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- Exclude encrypted extension credentials, legacy plaintext prefs, and WebView cookies -->
-        <exclude domain="sharedpref" path="echo_ext_" />
-        <exclude domain="sharedpref" path="echo_secure_" />
+        <!-- Exclude local library DB, preferences, extension packages/libs, all shared prefs, and WebView cookies -->
+        <exclude domain="database" path="gungun_music.db" />
+        <exclude domain="database" path="gungun_music.db-wal" />
+        <exclude domain="database" path="gungun_music.db-shm" />
+        <exclude domain="database" path="gungun_music.db-journal" />
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="extensions/" />
+        <exclude domain="file" path="ext_native_libs/" />
+        <exclude domain="root" path="shared_prefs/" />
         <exclude domain="database" path="webview.db" />
         <exclude domain="database" path="webviewCache.db" />
         <exclude domain="root" path="app_webview/" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="echo_ext_" />
-        <exclude domain="sharedpref" path="echo_secure_" />
+        <exclude domain="database" path="gungun_music.db" />
+        <exclude domain="database" path="gungun_music.db-wal" />
+        <exclude domain="database" path="gungun_music.db-shm" />
+        <exclude domain="database" path="gungun_music.db-journal" />
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="extensions/" />
+        <exclude domain="file" path="ext_native_libs/" />
+        <exclude domain="root" path="shared_prefs/" />
         <exclude domain="database" path="webview.db" />
         <exclude domain="database" path="webviewCache.db" />
         <exclude domain="root" path="app_webview/" />
