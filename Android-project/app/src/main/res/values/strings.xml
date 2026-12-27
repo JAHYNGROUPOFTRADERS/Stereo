@@ -1,3 +1,86 @@
 <resources>
     <string name="app_name">Stereo</string>
+    <string name="app_tagline">Your Music. Your Mood. Your Rules.</string>
+    <string name="cd_app_logo">Stereo logo</string>
+
+    <!-- Navigation -->
+    <string name="tab_explore">Explore</string>
+    <string name="tab_search">Search</string>
+    <string name="tab_settings">Settings</string>
+    <string name="tab_account">Account</string>
+
+    <!-- Splash & Onboarding -->
+    <string name="onboarding_welcome">Welcome to Stereo</string>
+    <string name="onboarding_name_label">Your name</string>
+    <string name="onboarding_name_placeholder">Enter your name</string>
+    <string name="action_continue">Continue</string>
+
+    <!-- Common Actions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_install">Install</string>
+    <string name="action_update">Update</string>
+    <string name="action_back">Back</string>
+    <string name="action_play_pause">Play or pause</string>
+    <string name="action_next">Next track</string>
+    <string name="action_previous">Previous track</string>
+    <string name="action_add_to_queue">Add to queue</string>
+    <string name="action_download">Download</string>
+    <string name="action_guide">Guide</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Shape the glass, sound and library.</string>
+    <string name="settings_playback">Playback</string>
+    <string name="settings_gapless">Gapless playback</string>
+    <string name="settings_crossfade">Crossfade</string>
+    <string name="settings_crossfade_off">Off</string>
+    <string name="settings_keep_screen_on">Keep screen on while playing</string>
+    <string name="settings_library_storage">Library &amp; Storage</string>
+    <string name="settings_indexed_tracks">Indexed local tracks</string>
+    <string name="settings_device_audio_size">Device audio size</string>
+    <string name="settings_rescan_music">Rescan Device Music</string>
+    <string name="settings_privacy">Privacy</string>
+    <string name="settings_privacy_body">No ads, trackers, or forced accounts. Library data, history, preferences, credentials, and WebView cookies stay on-device and are excluded from cloud backups and device transfers.</string>
+    <string name="settings_export_diagnostics">Export Local Diagnostics (JSON)</string>
+    <string name="settings_clear_history">Clear Listening History</string>
+    <string name="settings_open_source_licenses">Open Source Licenses</string>
+    <string name="settings_sources_guide">Sources Guide</string>
+    <string name="settings_sources_guide_body">Download Stereo extension sources (.eapk) from the %1$s GitHub releases page, then install them in the Explore tab.</string>
+
+    <!-- Account -->
+    <string name="account_title">Account</string>
+    <string name="account_edit_profile">Edit profile</string>
+    <string name="account_default_name">Music Lover</string>
+    <string name="account_age_format">Age: %1$s</string>
+    <string name="account_version_format">Version %1$s</string>
+    <string name="account_bio_hint">Tap the pencil icon to add your age and bio.</string>
+    <string name="account_name_label">Name</string>
+    <string name="account_age_label">Age</string>
+    <string name="account_bio_label">Bio</string>
+    <string name="account_bio_placeholder">Write something about yourself…</string>
+
+    <!-- Audio & Library Features -->
+    <string name="feature_equalizer">Equalizer</string>
+    <string name="feature_loudness">Loudness normalization</string>
+    <string name="feature_speed">Playback speed</string>
+    <string name="feature_pitch">Pitch</string>
+    <string name="feature_skip_silence">Skip silence</string>
+    <string name="feature_lyrics">Lyrics</string>
+    <string name="feature_duplicates">Duplicate tracks</string>
+    <string name="feature_stats">Listening statistics</string>
+    <string name="feature_m3u_import">Import M3U playlist</string>
+    <string name="feature_m3u_export">Export M3U playlist</string>
+
+    <!-- Extension Security -->
+    <string name="ext_status_trusted">Verified &amp; Pinned Signer</string>
+    <string name="ext_status_untrusted">Valid Signature (Untrusted Publisher)</string>
+    <string name="ext_status_unsigned">Unsigned Package</string>
+    <string name="ext_status_invalid">Invalid Signature (Blocked)</string>
+    <string name="settings_backup_body">Backup has playlists, favorites and settings. Passwords, cookies and extension files are never included. Export before uninstalling an old build.</string>
+    <string name="settings_export_backup">Export Backup (Playlists &amp; Settings)</string>
+    <string name="settings_import_backup">Import Backup</string>
+    <string name="source_settings">Source settings</string>
+    <string name="source_settings_loading">Loading settings…</string>
+    <string name="source_settings_empty">This source has no settings.</string>
 </resources>

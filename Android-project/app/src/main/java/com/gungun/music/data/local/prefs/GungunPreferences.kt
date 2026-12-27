@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.gungun.music.data.backup.BackupSettings
 import com.gungun.music.domain.model.AppSettings
 import com.gungun.music.domain.model.ShuffleMode
 import com.gungun.music.ui.theme.GungunAccentPreset
@@ -189,6 +190,37 @@ class GungunPreferences(private val context: Context) {
 
     suspend fun clearRecentSearches() {
         context.gungunDataStore.edit { it.remove(Keys.RECENT_SEARCHES) }
+    }
+
+    /** Applies non-sensitive settings from a Stereo backup file. */
+    suspend fun applyImportedSettings(s: BackupSettings) {
+        context.gungunDataStore.edit { prefs ->
+            runCatching { GungunThemeMode.valueOf(s.themeMode) }.getOrNull()
+                ?.let { prefs[Keys.THEME_MODE] = it.name }
+            runCatching { GungunAccentPreset.valueOf(s.accentPreset) }.getOrNull()
+                ?.let { prefs[Keys.ACCENT_PRESET] = it.name }
+            runCatching { GungunGlassStyle.valueOf(s.glassStyle) }.getOrNull()
+                ?.let { prefs[Keys.GLASS_STYLE] = it.name }
+            runCatching { ShuffleMode.valueOf(s.shuffleMode) }.getOrNull()
+                ?.let { prefs[Keys.SHUFFLE_MODE] = it.name }
+            prefs[Keys.GLASS_INTENSITY] = s.glassIntensity.coerceIn(0f, 1f)
+            prefs[Keys.REDUCED_MOTION] = s.reducedMotion
+            prefs[Keys.GLASS_TEXTURE] = s.glassTexture
+            prefs[Keys.SLIDER_SECTIONS] = s.sliderSections
+            prefs[Keys.KEEP_SCREEN_ON] = s.keepScreenOn
+            prefs[Keys.DYNAMIC_ALBUM_TINT] = s.dynamicAlbumTint
+            prefs[Keys.AVOID_RECENT_HOURS] = s.avoidRecentHours.coerceIn(1, 168)
+            prefs[Keys.ARTIST_SPACING] = s.artistSpacingEnabled
+            prefs[Keys.FAVORITE_BOOST] = s.favoriteBoostEnabled
+            prefs[Keys.SKIP_PENALTY] = s.skipPenaltyEnabled
+            prefs[Keys.GAPLESS] = s.gaplessPlayback
+            prefs[Keys.CROSSFADE_SECONDS] = s.crossfadeSeconds.coerceIn(0, 12)
+            prefs[Keys.PLAYBACK_SPEED] = s.playbackSpeed.coerceIn(0.5f, 2.0f)
+            if (s.userName.isNotBlank()) prefs[Keys.USER_NAME] = s.userName.take(100)
+            if (s.userBio.isNotBlank()) prefs[Keys.USER_BIO] = s.userBio.take(500)
+            if (s.activeSourceId.isNotBlank()) prefs[Keys.ACTIVE_SOURCE_ID] = s.activeSourceId
+            prefs[Keys.ONBOARDING_COMPLETED] = true
+        }
     }
 
     suspend fun setLastTrackId(trackId: String?) {

@@ -6,31 +6,63 @@ plugins {
 
 android {
     namespace = "com.gungun.music"
-    compileSdk {
-        version = release(37) {
-            minorApiLevel = 0
-        }
-    }
+    // Dependencies (navigation-compose 2.10.2, material3 1.5.0) require
+    // compileSdk 37; target stays 36 until device QA on Android 37.
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.gungun.music"
         minSdk = 26
-        targetSdk = 37
-        versionCode = 21
-        versionName = "2.7.1"
+        targetSdk = 36
+        versionCode = 22
+        versionName = "2.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+        val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        val keyAliasEnv = System.getenv("ANDROID_KEY_ALIAS")
+        val keyPasswordEnv = System.getenv("ANDROID_KEY_PASSWORD")
+        val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+            !keystorePassword.isNullOrBlank() &&
+            !keyAliasEnv.isNullOrBlank() &&
+            !keyPasswordEnv.isNullOrBlank() &&
+            file(keystorePath).isFile
+
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            isDebuggable = true
+        }
         release {
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
     }
 
     compileOptions {
@@ -72,16 +104,12 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
-    debugImplementation(libs.androidx.compose.ui.tooling)
 
     // AndroidX Media3
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
-    implementation(libs.androidx.media3.ui)
-    implementation(libs.androidx.media3.ui.compose.material3)
 
     // Room
     implementation(libs.androidx.room.runtime)
@@ -95,19 +123,15 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
 
-    // WorkManager
-    implementation(libs.androidx.work.runtime.ktx)
-
-    // Retrofit
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.converter.gson)
+    // JSON serialization
+    implementation(libs.gson)
 
     // Coil 3
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 
     // Echo common extension API (lets Stereo load Echo-style .eapk extensions)
-    implementation("dev.brahmkshatriya.echo:common-android:1.0.0")
+    implementation(libs.echo.common)
 
     // DataStore
     implementation(libs.androidx.datastore.preferences)
@@ -121,3 +145,40 @@ dependencies {
 tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
     dependsOn(project(":core").tasks.named("test"))
 }
+
+
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showExceptions = true
+        showCauses = true
+        showStackTraces = true
+    }
+    addTestListener(object : org.gradle.api.tasks.testing.TestListener {
+        override fun beforeSuite(desc: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun beforeTest(desc: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun afterTest(
+            desc: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult
+        ) {
+            if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+                val msg = generateSequence(result.exception as Throwable?) { it.cause }
+                    .mapNotNull { it.message }
+                    .joinToString(" | ")
+                    .take(1200)
+                    .replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+                println("::error::TEST_FAILED ${desc.className}.${desc.name} $msg")
+            }
+        }
+        override fun afterSuite(
+            desc: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult
+        ) {
+            if (desc.parent == null && result.failedTestCount > 0) {
+                println("::error::TEST_FAILURES failed=${result.failedTestCount} total=${result.testCount}")
+            }
+        }
+    })
+}
+

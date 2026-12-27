@@ -46,6 +46,16 @@ data class OpenSourceNotice(
 
 private val verifiedNotices = listOf(
     OpenSourceNotice(
+        name = "Stereo",
+        artifact = "com.gungun.music",
+        version = "2.8.0",
+        developer = "Yathartha Chakrawal",
+        licenseName = "GNU General Public License v3.0 or later",
+        licenseUrl = "https://www.gnu.org/licenses/gpl-3.0.html",
+        repoUrl = "https://github.com/JAHYNGROUPOFTRADERS/Stereo",
+        note = "Copyright (C) 2026 Yathartha Chakrawal. Full text in the LICENSE file."
+    ),
+    OpenSourceNotice(
         name = "AndroidX Core KTX",
         artifact = "androidx.core:core-ktx",
         version = "1.20.0",
@@ -118,16 +128,6 @@ private val verifiedNotices = listOf(
         repoUrl = "https://android.googlesource.com/platform/frameworks/support"
     ),
     OpenSourceNotice(
-        name = "AndroidX WorkManager",
-        artifact = "androidx.work:work-runtime-ktx",
-        version = "2.12.0",
-        developer = "Google / AndroidX",
-        licenseName = "Apache License 2.0",
-        licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-        repoUrl = "https://android.googlesource.com/platform/frameworks/support",
-        note = "Scheduled for removal (unused in source)."
-    ),
-    OpenSourceNotice(
         name = "Kotlin Standard Library",
         artifact = "org.jetbrains.kotlin:kotlin-stdlib",
         version = "2.3.20",
@@ -173,14 +173,13 @@ private val verifiedNotices = listOf(
         repoUrl = "https://github.com/square/okhttp"
     ),
     OpenSourceNotice(
-        name = "Retrofit & Gson Converter",
-        artifact = "com.squareup.retrofit2:{retrofit,converter-gson}",
-        version = "3.0.0",
-        developer = "Square, Inc.",
+        name = "Gson",
+        artifact = "com.google.code.gson:gson",
+        version = "2.13.1",
+        developer = "Google",
         licenseName = "Apache License 2.0",
         licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",
-        repoUrl = "https://github.com/square/retrofit",
-        note = "Scheduled for removal (unused in source)."
+        repoUrl = "https://github.com/google/gson"
     ),
     OpenSourceNotice(
         name = "Protocol Buffers Java (transitive)",

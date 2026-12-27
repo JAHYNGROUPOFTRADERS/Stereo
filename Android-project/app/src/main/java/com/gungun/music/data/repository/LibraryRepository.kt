@@ -7,6 +7,12 @@ import com.gungun.music.data.local.db.PlaylistEntity
 import com.gungun.music.data.local.db.PlaylistTrackEntity
 import com.gungun.music.data.local.db.TrackEntity
 import com.gungun.music.data.local.media.MediaStoreScanner
+import com.gungun.music.data.backup.BackupPlaylist
+import com.gungun.music.data.backup.BackupSettings
+import com.gungun.music.data.backup.BackupTrack
+import com.gungun.music.data.backup.StereoBackup
+import com.gungun.music.data.backup.StereoBackupCodec
+import com.gungun.music.domain.model.AppSettings
 import com.gungun.music.domain.model.PlaylistInfo
 import com.gungun.music.domain.model.Track
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +173,96 @@ class LibraryRepository(
 
     suspend fun saveQueue(trackIds: List<String>) = withContext(Dispatchers.IO) {
         queueDao.replaceQueue(trackIds)
+    }
+
+    private fun TrackEntity.toBackup() = BackupTrack(
+        id = id, sourceType = sourceType, title = title, artist = artist, album = album,
+        artworkUri = artworkUri, durationMs = durationMs, mediaUri = mediaUri,
+        folderName = folderName, genre = genre, mimeType = mimeType
+    )
+
+    private fun BackupTrack.toEntity() = TrackEntity(
+        id = id, sourceType = sourceType, title = title, artist = artist, album = album,
+        artworkUri = artworkUri, durationMs = durationMs, mediaUri = mediaUri,
+        folderName = folderName, genre = genre, mimeType = mimeType,
+        dateAddedSec = System.currentTimeMillis() / 1000, sizeBytes = 0L, isAvailable = true
+    )
+
+    /** Exports playlists, favorites and non-sensitive settings. No credentials, ever. */
+    suspend fun exportBackupJson(settings: AppSettings): String = withContext(Dispatchers.IO) {
+        val tracksById = trackDao.getAllTracks().associateBy { it.id }
+        val refsByPlaylist = playlistDao.getAllPlaylistRefs().groupBy { it.playlistId }
+        val backup = StereoBackup(
+            exportedAtMs = System.currentTimeMillis(),
+            playlists = playlistDao.getAllPlaylists().map { playlist ->
+                BackupPlaylist(
+                    name = playlist.name,
+                    description = playlist.description,
+                    createdAtMs = playlist.createdAtMs,
+                    tracks = refsByPlaylist[playlist.id].orEmpty()
+                        .sortedBy { it.position }
+                        .mapNotNull { tracksById[it.trackId]?.toBackup() }
+                )
+            },
+            favorites = favoriteDao.getAllFavorites()
+                .mapNotNull { tracksById[it.trackId]?.toBackup() },
+            settings = BackupSettings(
+                themeMode = settings.themeMode.name,
+                accentPreset = settings.accentPreset.name,
+                glassIntensity = settings.glassIntensity,
+                glassStyle = settings.glassStyle.name,
+                reducedMotion = settings.reducedMotion,
+                glassTexture = settings.glassTexture,
+                sliderSections = settings.sliderSections,
+                keepScreenOn = settings.keepScreenOn,
+                dynamicAlbumTint = settings.dynamicAlbumTint,
+                shuffleMode = settings.shuffleMode.name,
+                avoidRecentHours = settings.avoidRecentHours,
+                artistSpacingEnabled = settings.artistSpacingEnabled,
+                favoriteBoostEnabled = settings.favoriteBoostEnabled,
+                skipPenaltyEnabled = settings.skipPenaltyEnabled,
+                gaplessPlayback = settings.gaplessPlayback,
+                crossfadeSeconds = settings.crossfadeSeconds,
+                playbackSpeed = settings.playbackSpeed,
+                userName = settings.userName,
+                userBio = settings.userBio,
+                activeSourceId = settings.activeSourceId
+            )
+        )
+        StereoBackupCodec.encode(backup)
+    }
+
+    data class ImportResult(val playlists: Int, val favorites: Int, val settings: BackupSettings)
+
+    /** Imports a backup created by [exportBackupJson]. Existing data is kept (merge). */
+    suspend fun importBackupJson(json: String): ImportResult = withContext(Dispatchers.IO) {
+        val backup = StereoBackupCodec.decode(json)
+        val allBackupTracks = (backup.playlists.flatMap { it.tracks } + backup.favorites)
+            .distinctBy { it.id }
+        if (allBackupTracks.isNotEmpty()) {
+            trackDao.insertTracksIgnore(allBackupTracks.map { it.toEntity() })
+        }
+        var importedPlaylists = 0
+        for (playlist in backup.playlists) {
+            val newId = playlistDao.createPlaylist(
+                PlaylistEntity(
+                    name = playlist.name,
+                    description = playlist.description,
+                    createdAtMs = if (playlist.createdAtMs > 0) playlist.createdAtMs
+                    else System.currentTimeMillis()
+                )
+            )
+            playlistDao.insertPlaylistTracks(
+                playlist.tracks.mapIndexed { index, track ->
+                    PlaylistTrackEntity(playlistId = newId, trackId = track.id, position = index)
+                }
+            )
+            importedPlaylists++
+        }
+        for (favorite in backup.favorites) {
+            favoriteDao.addFavorite(FavoriteEntity(favorite.id))
+        }
+        ImportResult(importedPlaylists, backup.favorites.size, backup.settings)
     }
 
     suspend fun loadSavedQueue(): List<Track> = withContext(Dispatchers.IO) {

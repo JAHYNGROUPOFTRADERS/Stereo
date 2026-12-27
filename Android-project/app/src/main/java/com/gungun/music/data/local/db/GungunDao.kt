@@ -30,6 +30,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE isAvailable = 1")
     suspend fun getAllAvailableTracks(): List<TrackEntity>
 
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracks(): List<TrackEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTracksIgnore(tracks: List<TrackEntity>)
 
@@ -100,6 +103,9 @@ interface FavoriteDao {
     )
     fun observeFavoriteTracks(): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM favorites ORDER BY addedAtMs ASC")
+    suspend fun getAllFavorites(): List<FavoriteEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addFavorite(favorite: FavoriteEntity)
 
@@ -160,6 +166,12 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_tracks")
     fun observeAllPlaylistRefs(): Flow<List<PlaylistTrackEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY createdAtMs ASC")
+    suspend fun getAllPlaylists(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, position ASC")
+    suspend fun getAllPlaylistRefs(): List<PlaylistTrackEntity>
 }
 
 @Dao

@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -48,8 +49,10 @@ import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
 import com.gungun.music.ui.theme.GungunThemeMode
 
-private const val GUNGUN_SOURCES_RELEASES_URL =
-    "https://github.com/JAHYNGROUPOFTRADERS/Gungun-Sources/releases"
+import com.gungun.music.R
+import com.gungun.music.data.extension.StereoSources
+
+private const val STEREO_SOURCES_RELEASES_URL = StereoSources.RELEASES_URL
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,10 +70,15 @@ fun SettingsScreen(
     onSetKeepScreenOn: (Boolean) -> Unit,
     onSetDynamicAlbumTint: (Boolean) -> Unit,
     onSetGaplessPlayback: (Boolean) -> Unit,
+    onSetCrossfadeSeconds: (Int) -> Unit = {},
     onScanLibrary: () -> Unit,
     onClearHistory: () -> Unit,
     onOpenSmartShuffle: () -> Unit,
     onOpenLicenses: () -> Unit,
+    onExportDiagnostics: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    backupMessage: String? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val palette = GungunTheme.palette
@@ -322,6 +330,26 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
                     Text("Playback", style = MaterialTheme.typography.titleMedium, color = palette.accent)
                     SettingSwitchRow("Gapless playback", settings.gaplessPlayback, onSetGaplessPlayback)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Crossfade", style = MaterialTheme.typography.bodyLarge, color = palette.primaryText)
+                            Text(
+                                text = if (settings.crossfadeSeconds == 0) "Off" else "${settings.crossfadeSeconds}s",
+                                style = GungunMonoStyle,
+                                color = palette.accent
+                            )
+                        }
+                        LiquidGlassSlider(
+                            value = settings.crossfadeSeconds / 12f,
+                            onValueChange = { fraction ->
+                                onSetCrossfadeSeconds((fraction * 12f).toInt().coerceIn(0, 12))
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     SettingSwitchRow("Keep screen on while playing", settings.keepScreenOn, onSetKeepScreenOn)
                     GlassButton(
                         text = "Configure Smart Shuffle (${settings.shuffleMode.name.lowercase().replaceFirstChar { it.uppercase() }})",
@@ -368,9 +396,33 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
                     Text("Privacy", style = MaterialTheme.typography.titleMedium, color = palette.accent)
                     Text(
-                        text = "No advertisements. No tracking SDKs. No forced account. All listening history stays locally in Room on your device.",
+                        text = "No ads, trackers, or forced accounts. Library data, history, preferences, credentials, and WebView cookies stay on-device and are excluded from cloud backups and device transfers.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.secondaryText
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_backup_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondaryText
+                    )
+                    GlassButton(
+                        text = stringResource(R.string.settings_export_backup),
+                        primary = true,
+                        onClick = onExportBackup,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    GlassButton(
+                        text = stringResource(R.string.settings_import_backup),
+                        onClick = onImportBackup,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    backupMessage?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodyMedium, color = palette.accent)
+                    }
+                    GlassButton(
+                        text = "Export Local Diagnostics (JSON)",
+                        onClick = onExportDiagnostics,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     GlassButton(
                         text = "Clear Listening History",
@@ -393,7 +445,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
                     Text("Sources Guide", style = MaterialTheme.typography.titleMedium, color = palette.accent)
                     Text(
-                        text = "Download Stereo extension sources (.eapk) from the Gungun-Sources GitHub releases page, then install them in the Explore tab.",
+                        text = "Download Stereo extension sources (.eapk) from the ${StereoSources.REPO_NAME} GitHub releases page, then install them in the Explore tab.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.secondaryText
                     )
@@ -402,7 +454,7 @@ fun SettingsScreen(
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         primary = true,
                         onClick = {
-                            runCatching { uriHandler.openUri(GUNGUN_SOURCES_RELEASES_URL) }
+                            runCatching { uriHandler.openUri(STEREO_SOURCES_RELEASES_URL) }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )

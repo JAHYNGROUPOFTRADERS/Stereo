@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Icon
@@ -61,7 +61,7 @@ fun SmartShuffleScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
                 ) {
-                    GlassIconButton(Icons.Rounded.ArrowBack, "Back", onClick = onBack)
+                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = onBack)
                     Column {
                         Text("Smart Shuffle", style = MaterialTheme.typography.headlineLarge, color = palette.primaryText)
                         Text("100% on-device shuffle engine", style = MaterialTheme.typography.bodyMedium, color = palette.secondaryText)

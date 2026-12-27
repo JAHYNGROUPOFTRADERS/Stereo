@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.gungun.music.GungunApplication
 import com.gungun.music.data.extension.ExtensionManager
 import com.gungun.music.data.extension.InstalledExtension
+import com.gungun.music.data.extension.ExtensionSettingItem
 import com.gungun.music.data.extension.PendingExtensionInstall
 import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.SourceShelf
@@ -56,7 +57,10 @@ data class OnlineUiState(
     val activeSourceId: String = ExtensionManager.DEFAULT_SOURCE_ID,
     val pendingInstall: PendingExtensionInstall? = null,
     val downloadAvailable: Boolean = false,
-    val message: String? = null
+    val message: String? = null,
+    val settingsSourceId: String? = null,
+    val extensionSettings: List<ExtensionSettingItem> = emptyList(),
+    val extensionSettingsLoading: Boolean = false
 )
 
 data class SourceLoginRequest(
@@ -163,6 +167,8 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
             preferences.settingsFlow.collect { s ->
                 val prevSource = _onlineState.value.activeSourceId
                 _settingsLoaded.value = true
+                playerManager.setGaplessPlayback(s.gaplessPlayback)
+                playerManager.setCrossfadeSeconds(s.crossfadeSeconds)
                 if (s.activeSourceId != prevSource) {
                     _onlineState.update { it.copy(activeSourceId = s.activeSourceId) }
                     if (_onlineState.value.extensions.isNotEmpty()) {
@@ -836,10 +842,139 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGaplessPlayback(enabled: Boolean) {
+        playerManager.setGaplessPlayback(enabled)
         viewModelScope.launch { preferences.setGaplessPlayback(enabled) }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        playerManager.setCrossfadeSeconds(seconds)
+        viewModelScope.launch { preferences.setCrossfadeSeconds(seconds) }
     }
 
     fun clearListeningHistory() {
         viewModelScope.launch { repository.clearListeningHistory() }
+    }
+
+    fun openExtensionSettings(sourceId: String) {
+        _onlineState.update {
+            it.copy(settingsSourceId = sourceId, extensionSettings = emptyList(),
+                extensionSettingsLoading = true)
+        }
+        viewModelScope.launch {
+            val items = runCatching { extensionManager.getExtensionSettings(sourceId) }
+                .getOrDefault(emptyList())
+            _onlineState.update {
+                if (it.settingsSourceId == sourceId) {
+                    it.copy(extensionSettings = items, extensionSettingsLoading = false)
+                } else it
+            }
+        }
+    }
+
+    fun closeExtensionSettings() {
+        _onlineState.update {
+            it.copy(settingsSourceId = null, extensionSettings = emptyList(),
+                extensionSettingsLoading = false)
+        }
+    }
+
+    fun updateExtensionSetting(item: ExtensionSettingItem) {
+        val sourceId = _onlineState.value.settingsSourceId ?: return
+        _onlineState.update { state ->
+            state.copy(extensionSettings = state.extensionSettings.map {
+                if (it.key == item.key) item else it
+            })
+        }
+        viewModelScope.launch {
+            runCatching { extensionManager.updateExtensionSetting(sourceId, item) }
+                .onFailure {
+                    _onlineState.update { it.copy(message = "Could not save source setting.") }
+                }
+        }
+    }
+
+    fun clickExtensionSetting(key: String) {
+        val sourceId = _onlineState.value.settingsSourceId ?: return
+        viewModelScope.launch {
+            runCatching { extensionManager.clickExtensionSetting(sourceId, key) }
+            openExtensionSettings(sourceId)
+        }
+    }
+
+    private val _backupMessage = MutableStateFlow<String?>(null)
+    val backupMessage: StateFlow<String?> = _backupMessage.asStateFlow()
+
+    /** Writes playlists/favorites/settings backup (no credentials) to a user-picked file. */
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val json = repository.exportBackupJson(settings.value)
+                val context = getApplication<Application>()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Could not open the selected file.")
+            }.onSuccess {
+                _backupMessage.value = "Backup saved. It has playlists, favorites and settings — no passwords or cookies."
+            }.onFailure {
+                _backupMessage.value = "Backup failed: ${it.message ?: it.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val context = getApplication<Application>()
+                val json = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val bytes = input.readBytes()
+                    require(bytes.size <= 20 * 1024 * 1024) { "Backup file is too large." }
+                    bytes.toString(Charsets.UTF_8)
+                } ?: error("Could not open the selected file.")
+                val result = repository.importBackupJson(json)
+                preferences.applyImportedSettings(result.settings)
+                result
+            }.onSuccess { result ->
+                _backupMessage.value =
+                    "Backup imported: ${result.playlists} playlists, ${result.favorites} favorites."
+                scanLocalMusic()
+            }.onFailure {
+                _backupMessage.value = "Import failed: ${it.message ?: it.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** Builds a redacted, non-sensitive local diagnostics JSON report (never auto-uploaded). */
+    fun buildDiagnosticsJson(): String {
+        val context = getApplication<Application>()
+        val pkgInfo = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        val versionName = pkgInfo?.versionName ?: "unknown"
+        val versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            pkgInfo?.longVersionCode?.toInt() ?: 0
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo?.versionCode ?: 0
+        }
+        val snapshot = com.gungun.music.data.security.DiagnosticSnapshot(
+            packageId = context.packageName,
+            versionName = versionName,
+            versionCode = versionCode,
+            androidApiLevel = android.os.Build.VERSION.SDK_INT,
+            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
+            indexedLocalTrackCount = allTracks.value.size,
+            backupExcludesUserData = true,
+            cleartextTrafficDisabled = true,
+            extensions = extensionManager.extensions.value.map { ext ->
+                com.gungun.music.data.security.DiagnosticExtensionEntry(
+                    id = ext.id,
+                    version = ext.version,
+                    signatureStatus = ext.signatureStatus.name,
+                    hasSignerPin = !ext.signerSha256.isNullOrBlank()
+                )
+            },
+            exportedAtIso = java.time.Instant.now().toString()
+        )
+        return com.gungun.music.data.security.LocalDiagnosticsExporter.buildReportJson(snapshot)
     }
 }

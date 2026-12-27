@@ -113,9 +113,16 @@ data class PlaybackState(
     val errorMessage: String? = null
 )
 
+/** Raw byte stream supplied by an extension (Echo Streamable.Source.Raw). */
+interface RawStreamProvider {
+    /** Returns stream + total length (or -1) for [position]..[position]+[length]. */
+    suspend fun provide(position: Long, length: Long): Pair<java.io.InputStream, Long>
+}
+
 data class ResolvedStream(
     val url: String,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val rawProvider: RawStreamProvider? = null
 )
 
 data class SourceCollection(

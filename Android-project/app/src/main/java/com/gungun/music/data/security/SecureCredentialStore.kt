@@ -20,6 +20,10 @@ interface KeyValueBackend {
     fun remove(key: String)
     fun allEntries(): Map<String, Any?>
     fun clear()
+    /** Synchronous durable write; used where losing the write would lose credentials. */
+    fun putStringSync(key: String, value: String) = putString(key, value)
+    fun removeSync(key: String) = remove(key)
+    fun clearSync() = clear()
 }
 
 /** Encryption abstraction backed by Android Keystore in production. */
@@ -27,6 +31,9 @@ interface TextCipher {
     fun encrypt(plainText: String): String
     fun decrypt(encoded: String): String
     fun resetKey()
+    /** Encrypt bound to [aad] (extension id + setting key) so ciphertexts cannot be swapped. */
+    fun encrypt(plainText: String, aad: String): String = encrypt(plainText)
+    fun decrypt(encoded: String, aad: String): String = decrypt(encoded)
 }
 
 sealed class MigrationResult {
@@ -47,8 +54,12 @@ sealed class MigrationResult {
 class SecureCredentialStore(
     private val secureBackend: KeyValueBackend,
     private val legacyBackend: KeyValueBackend? = null,
-    private val cipher: TextCipher
+    private val cipher: TextCipher,
+    private val namespace: String = "default",
+    /** Pre-2.8 shared-key cipher, used read-only to migrate existing credentials. */
+    private val legacyCipher: TextCipher? = null
 ) {
+    private fun aad(key: String) = "$namespace:$key"
     /**
      * Migrates legacy plaintext values into encrypted storage once.
      * Preserves legacy data intact if encryption or verification fails.
@@ -72,26 +83,26 @@ class SecureCredentialStore(
             for ((key, raw) in legacyEntries) {
                 if (key == KEY_MIGRATION_DONE || raw == null) continue
                 val serialized = serializeLegacyValue(raw)
-                val encrypted = cipher.encrypt(serialized)
-                secureBackend.putString(key, encrypted)
+                val encrypted = cipher.encrypt(serialized, aad(key))
+                secureBackend.putStringSync(key, encrypted)
                 // Verify round-trip before scheduling deletion of plaintext.
                 val readBack = secureBackend.getString(key)
                     ?: error("Encrypted write verification failed.")
-                if (cipher.decrypt(readBack) != serialized) {
+                if (cipher.decrypt(readBack, aad(key)) != serialized) {
                     error("Round-trip decrypt verification failed.")
                 }
                 stagedKeys += key
             }
             // Only remove legacy plaintext after ALL keys verified cleanly.
             for (key in stagedKeys) {
-                legacy.remove(key)
+                legacy.removeSync(key)
             }
-            secureBackend.putString(KEY_MIGRATION_DONE, "1")
+            secureBackend.putStringSync(KEY_MIGRATION_DONE, "1")
             MigrationResult.Migrated(stagedKeys.size)
         } catch (t: Throwable) {
             // Roll back partial encrypted entries and keep legacy plaintext recoverable.
             for (key in stagedKeys) {
-                secureBackend.remove(key)
+                secureBackend.removeSync(key)
             }
             MigrationResult.Failed(t.javaClass.simpleName)
         }
@@ -103,15 +114,16 @@ class SecureCredentialStore(
             return true
         }
         return try {
-            val encrypted = cipher.encrypt(value)
-            secureBackend.putString(key, encrypted)
+            val encrypted = cipher.encrypt(value, aad(key))
+            secureBackend.putStringSync(key, encrypted)
             true
         } catch (_: Throwable) {
-            // Handle potential Keystore invalidation once by resetting key and retrying.
+            // Handle potential Keystore invalidation once by resetting ONLY this
+            // extension's key (per-extension alias) and retrying.
             runCatching {
                 cipher.resetKey()
-                val encrypted = cipher.encrypt(value)
-                secureBackend.putString(key, encrypted)
+                val encrypted = cipher.encrypt(value, aad(key))
+                secureBackend.putStringSync(key, encrypted)
                 true
             }.getOrDefault(false)
         }
@@ -119,11 +131,14 @@ class SecureCredentialStore(
 
     fun getString(key: String): String? {
         val encoded = secureBackend.getString(key) ?: return null
-        return runCatching { cipher.decrypt(encoded) }
-            .getOrElse {
-                // Do not crash on corrupted ciphertext or invalidated Keystore key.
-                null
-            }
+        runCatching { return cipher.decrypt(encoded, aad(key)) }
+        // Pre-2.8 credentials were encrypted with one shared key and no AAD.
+        // Decrypt once with the legacy cipher, then re-encrypt under this
+        // extension's own key so the shared key can be retired.
+        val legacy = legacyCipher ?: return null
+        val plain = runCatching { legacy.decrypt(encoded) }.getOrNull() ?: return null
+        runCatching { secureBackend.putStringSync(key, cipher.encrypt(plain, aad(key))) }
+        return plain
     }
 
     fun putStringSet(key: String, value: Set<String>?): Boolean {
@@ -172,8 +187,9 @@ class SecureCredentialStore(
 
     /** Clears all stored credentials and preserves the migration marker. */
     fun clearCredentials() {
-        secureBackend.clear()
-        secureBackend.putString(KEY_MIGRATION_DONE, "1")
+        secureBackend.clearSync()
+        secureBackend.putStringSync(KEY_MIGRATION_DONE, "1")
+        legacyBackend?.clearSync()
     }
 
     private fun serializeLegacyValue(raw: Any): String = when (raw) {
@@ -194,6 +210,10 @@ class SecureCredentialStore(
         private const val PREFIX_INT = "__int__:"
         private const val PREFIX_BOOL = "__bool__:"
 
+        /** Per-extension Keystore alias; resetting one source never breaks another. */
+        fun keyAliasFor(extensionId: String): String =
+            "stereo_ext_key_v2_" + extensionId.lowercase().replace(Regex("[^a-z0-9._-]"), "_")
+
         /** Creates a production store backed by Android Keystore AES-256-GCM. */
         fun forExtension(context: Context, extensionId: String): SecureCredentialStore {
             val securePrefs = context.getSharedPreferences("echo_secure_$extensionId", Context.MODE_PRIVATE)
@@ -201,9 +221,22 @@ class SecureCredentialStore(
             return SecureCredentialStore(
                 secureBackend = SharedPreferencesBackend(securePrefs),
                 legacyBackend = SharedPreferencesBackend(legacyPrefs),
-                cipher = AndroidKeystoreCipher("gungun_ext_key_v1")
+                cipher = AndroidKeystoreCipher(keyAliasFor(extensionId)),
+                namespace = extensionId,
+                legacyCipher = AndroidKeystoreCipher(LEGACY_SHARED_ALIAS)
             ).also { it.migrateFromLegacyIfNeeded() }
         }
+
+        /** Deletes every stored credential and the Keystore key for [extensionId]. */
+        fun clearForExtension(context: Context, extensionId: String) {
+            context.getSharedPreferences("echo_secure_$extensionId", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+            context.getSharedPreferences("echo_ext_$extensionId", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+            AndroidKeystoreCipher(keyAliasFor(extensionId)).resetKey()
+        }
+
+        private const val LEGACY_SHARED_ALIAS = "gungun_ext_key_v1"
     }
 }
 
@@ -222,6 +255,18 @@ class SharedPreferencesBackend(private val prefs: SharedPreferences) : KeyValueB
 
     override fun clear() {
         prefs.edit().clear().apply()
+    }
+
+    override fun putStringSync(key: String, value: String) {
+        check(prefs.edit().putString(key, value).commit()) { "Secure preference write failed." }
+    }
+
+    override fun removeSync(key: String) {
+        check(prefs.edit().remove(key).commit()) { "Secure preference delete failed." }
+    }
+
+    override fun clearSync() {
+        check(prefs.edit().clear().commit()) { "Secure preference clear failed." }
     }
 }
 
@@ -249,9 +294,15 @@ class AndroidKeystoreCipher(private val alias: String) : TextCipher {
         return keyGenerator.generateKey()
     }
 
-    override fun encrypt(plainText: String): String {
+    override fun encrypt(plainText: String): String = encryptInternal(plainText, aad = null)
+
+    override fun encrypt(plainText: String, aad: String): String =
+        "v2:" + encryptInternal(plainText, aad)
+
+    private fun encryptInternal(plainText: String, aad: String?): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        if (aad != null) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
         val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
@@ -259,13 +310,26 @@ class AndroidKeystoreCipher(private val alias: String) : TextCipher {
         return "$ivB64:$ctB64"
     }
 
-    override fun decrypt(encoded: String): String {
+    override fun decrypt(encoded: String): String = decryptInternal(encoded, aad = null)
+
+    override fun decrypt(encoded: String, aad: String): String {
+        // v2 payloads are AAD-bound; older payloads decrypt without AAD so
+        // existing logins survive the upgrade, then get re-encrypted as v2.
+        return if (encoded.startsWith("v2:")) {
+            decryptInternal(encoded.removePrefix("v2:"), aad)
+        } else {
+            decryptInternal(encoded, aad = null)
+        }
+    }
+
+    private fun decryptInternal(encoded: String, aad: String?): String {
         val parts = encoded.split(":", limit = 2)
         require(parts.size == 2) { "Invalid encrypted payload format." }
         val iv = Base64.decode(parts[0], Base64.NO_WRAP)
         val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        if (aad != null) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
