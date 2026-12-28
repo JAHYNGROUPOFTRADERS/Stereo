@@ -22,8 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -60,10 +61,11 @@ enum class GungunTab(
     @param:StringRes val labelRes: Int,
     val icon: ImageVector
 ) {
+    HOME("home", R.string.tab_home, Icons.Rounded.Home),
     EXPLORE("explore", R.string.tab_explore, Icons.Rounded.Explore),
     SEARCH("search", R.string.tab_search, Icons.Rounded.Search),
-    SETTINGS("settings", R.string.tab_settings, Icons.Rounded.Settings),
-    ACCOUNT("account", R.string.tab_account, Icons.Rounded.Person)
+    LIBRARY("library", R.string.tab_library, Icons.Rounded.LibraryMusic),
+    SETTINGS("settings", R.string.tab_settings, Icons.Rounded.Settings)
 }
 
 @Composable
@@ -138,7 +140,7 @@ fun GungunMiniPlayer(
             AlbumArtwork(
                 artworkUri = track.artworkUri,
                 contentDescription = track.album,
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier.size(48.dp),
                 cornerRadius = 14.dp
             )
             Spacer(modifier = Modifier.width(GungunSpacing.sm))
@@ -161,7 +163,7 @@ fun GungunMiniPlayer(
             IconButton(
                 onClick = onTogglePlayPause,
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(GungunSpacing.minTouch)
                     .shadow(
                         elevation = 10.dp,
                         shape = CircleShape,
@@ -188,7 +190,7 @@ fun GungunMiniPlayer(
             }
             IconButton(
                 onClick = onNext,
-                modifier = Modifier.size(42.dp)
+                modifier = Modifier.size(GungunSpacing.minTouch)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,

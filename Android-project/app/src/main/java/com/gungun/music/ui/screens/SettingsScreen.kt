@@ -115,7 +115,7 @@ fun SettingsScreen(
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
-                    Text("Appearance", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                    Text("Appearance", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(GungunSpacing.xs)
@@ -204,7 +204,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Liquid Glass", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                        Text("Liquid Glass", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
                         Text(
                             text = "${(settings.glassIntensity * 100).toInt()}%",
                             style = GungunMonoStyle,
@@ -328,7 +328,7 @@ fun SettingsScreen(
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
-                    Text("Playback", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                    Text("Playback", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
                     SettingSwitchRow("Gapless playback", settings.gaplessPlayback, onSetGaplessPlayback)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
@@ -364,7 +364,7 @@ fun SettingsScreen(
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
-                    Text("Library & Storage", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                    Text("Library & Storage", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -394,7 +394,7 @@ fun SettingsScreen(
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
-                    Text("Privacy", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                    Text("Privacy", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
                     Text(
                         text = "No ads, trackers, or forced accounts. Library data, history, preferences, credentials, and WebView cookies stay on-device and are excluded from cloud backups and device transfers.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -443,7 +443,7 @@ fun SettingsScreen(
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
-                    Text("Sources Guide", style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                    Text("Sources Guide", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
                     Text(
                         text = "Download Stereo extension sources (.eapk) from the ${StereoSources.REPO_NAME} GitHub releases page, then install them in the Explore tab.",
                         style = MaterialTheme.typography.bodyMedium,

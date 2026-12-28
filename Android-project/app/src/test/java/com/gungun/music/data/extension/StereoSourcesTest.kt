@@ -16,8 +16,7 @@ class StereoSourcesTest {
             StereoSources.RELEASE_DOWNLOAD_BASE,
             StereoSources.DOWNLOAD_SOURCE_URL,
             StereoSources.YOUTUBE_SOURCE_URL,
-            StereoSources.JIOSAAVN_SOURCE_URL,
-            StereoSources.SPOTIFY_SOURCE_URL
+            StereoSources.JIOSAAVN_SOURCE_URL
         )
         for (url in urls) {
             assertTrue("Expected Stereo-Sources in $url", url.contains("Stereo-Sources"))
@@ -25,6 +24,17 @@ class StereoSourcesTest {
             ExtensionSecurityVerifier.validateDownloadUrl(url, requireGitHubHost = true)
         }
         assertEquals("github.com/JAHYNGROUPOFTRADERS/Stereo-Sources", StereoSources.REPO_DISPLAY)
+    }
+
+    @Test
+    fun spotifySourceUrl_isMaintainedConnectPackage() {
+        // "Add source -> Spotify" must install the spotify_connect extension
+        // Stereo recognises, not the older spotify-source.eapk package.
+        assertTrue(StereoSources.SPOTIFY_SOURCE_URL.endsWith("/spotify_connect.eapk"))
+        assertTrue(StereoSources.SPOTIFY_SOURCE_URL.contains("echo-spotify-connect-extension"))
+        ExtensionSecurityVerifier.validateDownloadUrl(
+            StereoSources.SPOTIFY_SOURCE_URL, requireGitHubHost = true
+        )
     }
 
     @Test

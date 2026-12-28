@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -62,6 +63,8 @@ import com.gungun.music.ui.components.GungunMiniPlayer
 import com.gungun.music.ui.components.GungunTab
 import com.gungun.music.ui.screens.AccountScreen
 import com.gungun.music.ui.screens.ExploreScreen
+import com.gungun.music.ui.screens.HomeScreen
+import com.gungun.music.ui.screens.LibraryScreen
 import com.gungun.music.ui.screens.NowPlayingScreen
 import com.gungun.music.ui.screens.OnboardingScreen
 import com.gungun.music.ui.screens.OpenSourceLicensesScreen
@@ -131,6 +134,12 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
     val onlineState by viewModel.onlineState.collectAsState()
     val loginRequest by viewModel.loginRequest.collectAsState()
     val backupMessage by viewModel.backupMessage.collectAsState()
+    val recentlyAdded by viewModel.recentlyAdded.collectAsState()
+    val favoriteTracks by viewModel.favoriteTracks.collectAsState()
+    val albums by viewModel.albums.collectAsState()
+    val artists by viewModel.artists.collectAsState()
+    val folders by viewModel.folders.collectAsState()
+    val isScanning by viewModel.isScanning.collectAsState()
 
     val darkTheme = when (settings.themeMode) {
         GungunThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -254,9 +263,65 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
             Box(modifier = Modifier.fillMaxSize()) {
                 NavHost(
                     navController = navController,
-                    startDestination = GungunTab.EXPLORE.route,
+                    startDestination = GungunTab.HOME.route,
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    composable(GungunTab.HOME.route) {
+                        HomeScreen(
+                            allTracks = allTracks,
+                            recentlyPlayed = recentlyPlayed,
+                            recentlyAdded = recentlyAdded,
+                            favoriteTracks = favoriteTracks,
+                            playlists = playlists,
+                            favoriteIds = favoriteIds,
+                            playback = playback,
+                            hasAudioPermission = hasAudioPermission,
+                            onRequestPermission = ::requestPermissions,
+                            onScanLibrary = { viewModel.scanLocalMusic() },
+                            onPlayTrack = { list, idx -> viewModel.playTracks(list, idx, false) },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onSmartShuffleClick = { navController.navigate("smart_shuffle") },
+                            onOpenLibrary = {
+                                navController.navigate(GungunTab.LIBRARY.route) {
+                                    popUpTo(GungunTab.HOME.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onOpenPlaylists = { navController.navigate("playlists") },
+                            onOpenQueue = { navController.navigate("queue") },
+                            onOpenSearch = {
+                                navController.navigate(GungunTab.SEARCH.route) {
+                                    popUpTo(GungunTab.HOME.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onOpenAccount = { navController.navigate("account") },
+                            contentPadding = PaddingValues(bottom = contentBottomPadding)
+                        )
+                    }
+                    composable(GungunTab.LIBRARY.route) {
+                        LibraryScreen(
+                            allTracks = allTracks,
+                            albums = albums,
+                            artists = artists,
+                            playlists = playlists,
+                            folders = folders,
+                            favoriteIds = favoriteIds,
+                            totalSizeBytes = totalSizeBytes,
+                            playback = playback,
+                            isScanning = isScanning,
+                            hasAudioPermission = hasAudioPermission,
+                            onRequestPermission = ::requestPermissions,
+                            onScanLibrary = { viewModel.scanLocalMusic() },
+                            onPlayTracks = { list, idx, shuf -> viewModel.playTracks(list, idx, shuf) },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onTrackMoreClick = { trackMenuTarget = it },
+                            onOpenPlaylists = { navController.navigate("playlists") },
+                            contentPadding = PaddingValues(bottom = contentBottomPadding)
+                        )
+                    }
                     composable(GungunTab.EXPLORE.route) {
                         ExploreScreen(
                             onlineState = onlineState,
@@ -286,6 +351,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             onCloseExtensionSettings = viewModel::closeExtensionSettings,
                             onUpdateExtensionSetting = viewModel::updateExtensionSetting,
                             onClickExtensionSetting = viewModel::clickExtensionSetting,
+                            onRemoveExtension = viewModel::removeExtension,
                             contentPadding = PaddingValues(bottom = contentBottomPadding)
                         )
                     }
@@ -340,7 +406,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             onBack = { navController.popBackStack() }
                         )
                     }
-                    composable(GungunTab.ACCOUNT.route) {
+                    composable("account") {
                         AccountScreen(
                             settings = settings,
                             onSaveProfile = viewModel::saveProfile,
@@ -405,7 +471,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             currentRoute = currentRoute,
                             onSelectTab = { tab ->
                                 navController.navigate(tab.route) {
-                                    popUpTo(GungunTab.EXPLORE.route) { saveState = true }
+                                    popUpTo(GungunTab.HOME.route) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
@@ -518,6 +584,7 @@ private fun SheetActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
+            .heightIn(min = GungunSpacing.minTouch)
             .padding(vertical = 12.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

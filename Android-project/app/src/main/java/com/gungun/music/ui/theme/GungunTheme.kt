@@ -1,6 +1,8 @@
 package com.gungun.music.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -283,6 +285,26 @@ private val GungunTypography = Typography(
         lineHeight = 16.sp,
         letterSpacing = 0.3.sp
     ),
+    headlineSmall = TextStyle(
+        fontFamily = GungunSansFamily,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.2).sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = GungunSansFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 20.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = GungunSansFamily,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 18.sp,
+        letterSpacing = 0.2.sp
+    ),
     labelSmall = TextStyle(
         fontFamily = GungunSansFamily,
         fontSize = 11.sp,
@@ -290,6 +312,14 @@ private val GungunTypography = Typography(
         lineHeight = 14.sp,
         letterSpacing = 0.4.sp
     )
+)
+
+private val GungunShapes = Shapes(
+    extraSmall = RoundedCornerShape(GungunRadii.sm),
+    small = RoundedCornerShape(GungunRadii.sm),
+    medium = RoundedCornerShape(GungunRadii.md),
+    large = RoundedCornerShape(GungunRadii.lg),
+    extraLarge = RoundedCornerShape(GungunRadii.xl)
 )
 
 val LocalGungunPalette = staticCompositionLocalOf { darkPalette(GungunAccentPreset.CHAMPAGNE) }
@@ -336,15 +366,19 @@ fun GungunLiquidGlassTheme(
             primary = palette.accent,
             onPrimary = palette.onAccent,
             primaryContainer = palette.accentContainer,
-            onPrimaryContainer = Color(0xFFFFDEA4),
-            secondary = Color(0xFFD7C4A6),
+            onPrimaryContainer = palette.primaryText,
+            secondary = palette.accent,
+            onSecondary = palette.onAccent,
+            secondaryContainer = palette.accentContainer,
+            onSecondaryContainer = palette.primaryText,
+            tertiary = palette.orbSecondary,
             background = palette.background,
             onBackground = palette.primaryText,
             surface = palette.surfaceCard,
             onSurface = palette.primaryText,
             surfaceVariant = palette.surfaceHigh,
             onSurfaceVariant = palette.secondaryText,
-            outline = Color(0xFF5E5E62),
+            outline = palette.secondaryText.copy(alpha = 0.55f),
             outlineVariant = palette.divider,
             error = palette.error
         )
@@ -353,15 +387,19 @@ fun GungunLiquidGlassTheme(
             primary = palette.accent,
             onPrimary = palette.onAccent,
             primaryContainer = palette.accentContainer,
-            onPrimaryContainer = Color(0xFF332408),
-            secondary = Color(0xFF6F5D42),
+            onPrimaryContainer = palette.primaryText,
+            secondary = palette.accent,
+            onSecondary = palette.onAccent,
+            secondaryContainer = palette.accentContainer,
+            onSecondaryContainer = palette.primaryText,
+            tertiary = palette.orbSecondary,
             background = palette.background,
             onBackground = palette.primaryText,
             surface = palette.surfaceCard,
             onSurface = palette.primaryText,
             surfaceVariant = palette.surfaceHigh,
             onSurfaceVariant = palette.secondaryText,
-            outline = Color(0xFF8C8A85),
+            outline = palette.secondaryText.copy(alpha = 0.55f),
             outlineVariant = palette.divider,
             error = palette.error
         )
@@ -378,6 +416,7 @@ fun GungunLiquidGlassTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = GungunTypography,
+            shapes = GungunShapes,
             content = content
         )
     }

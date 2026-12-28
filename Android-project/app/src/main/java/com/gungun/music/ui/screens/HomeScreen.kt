@@ -23,7 +23,9 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,6 +68,8 @@ fun HomeScreen(
     onOpenLibrary: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onOpenAccount: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val palette = GungunTheme.palette
@@ -108,10 +112,44 @@ fun HomeScreen(
                     )
                 }
                 GlassIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = "Scan library",
-                    onClick = { if (hasAudioPermission) onScanLibrary() else onRequestPermission() }
+                    icon = Icons.Rounded.Search,
+                    contentDescription = "Search music",
+                    onClick = onOpenSearch
                 )
+                Spacer(modifier = Modifier.width(GungunSpacing.xs))
+                GlassIconButton(
+                    icon = Icons.Rounded.Person,
+                    contentDescription = "Account",
+                    onClick = onOpenAccount
+                )
+            }
+        }
+
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = GungunSpacing.md),
+                shape = RoundedCornerShape(GungunRadii.pill),
+                contentPadding = PaddingValues(horizontal = GungunSpacing.md, vertical = 14.dp),
+                onClick = onOpenSearch
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(GungunSpacing.sm))
+                    Text(
+                        text = "Search songs, artists, albums",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -285,7 +323,7 @@ private fun QuickPill(
     val palette = GungunTheme.palette
     GlassCard(
         shape = RoundedCornerShape(GungunRadii.pill),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
         onClick = onClick
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

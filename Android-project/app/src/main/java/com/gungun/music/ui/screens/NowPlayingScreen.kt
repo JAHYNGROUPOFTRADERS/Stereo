@@ -160,7 +160,7 @@ fun NowPlayingScreen(
                     icon = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "Minimize player",
                     onClick = onDismiss,
-                    size = 46.dp
+                    size = 48.dp
                 )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
@@ -177,7 +177,7 @@ fun NowPlayingScreen(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     contentDescription = "Open queue",
                     onClick = onOpenQueue,
-                    size = 46.dp
+                    size = 48.dp
                 )
             }
 
@@ -186,7 +186,7 @@ fun NowPlayingScreen(
             // Luminous Floating Artwork Showcase
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.86f)
+                    .fillMaxWidth(0.80f)
                     .aspectRatio(1f),
                 contentAlignment = Alignment.Center
             ) {
@@ -353,7 +353,7 @@ fun NowPlayingScreen(
                     color = palette.secondaryText
                 )
                 Text(
-                    text = formatDurationMs(duration),
+                    text = "-" + formatDurationMs((duration - displayedPositionMs).coerceAtLeast(0L)),
                     style = GungunMonoStyle,
                     color = palette.secondaryText
                 )
@@ -396,7 +396,7 @@ fun NowPlayingScreen(
                 Box(
                     modifier = Modifier
                         .scale(playScale)
-                        .size(80.dp)
+                        .size(76.dp)
                         .shadow(
                             elevation = 22.dp,
                             shape = CircleShape,
@@ -691,7 +691,7 @@ private fun DockActionItem(
             .clip(RoundedCornerShape(GungunRadii.md))
             .background(if (active) palette.accent.copy(alpha = 0.16f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(

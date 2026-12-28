@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.gungun.music.data.extension.OAuthCallbackLogic
 import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
 import dev.brahmkshatriya.echo.common.helpers.WebViewRequest
@@ -121,9 +122,15 @@ fun EchoWebViewLoginDialog(
     var googleBlocked by remember { mutableStateOf(false) }
     // Google blocks OAuth inside app WebViews for Spotify, so only the Spotify flow
     // stops Google sign-in and shows guidance. Other sources (for example YouTube)
-    // keep their normal WebView sign-in flow.
-    val spotifyFlow = remember(request) {
-        request.stopUrlRegex.pattern.contains("spotify", ignoreCase = true)
+    // keep their normal WebView sign-in flow. Detection uses the initial URL host
+    // (accounts.spotify.com): the Spotify Connect extension stops on a 127.0.0.1
+    // callback, so its stop regex never mentions "spotify".
+    val spotifyFlow = remember(request, title) {
+        OAuthCallbackLogic.isSpotifyFlow(
+            initialUrl = request.initialUrl.url,
+            stopUrlPattern = request.stopUrlRegex.pattern,
+            title = title
+        )
     }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val intercepted = remember { CopyOnWriteArrayList<NetworkRequest>() }
@@ -171,6 +178,10 @@ fun EchoWebViewLoginDialog(
     }
 
     fun needsMoreCookies(url: String, cookie: String): Boolean {
+        // OAuth redirects carry the result in the URL (code/error), typically
+        // on a loopback callback that never has cookies. Waiting for cookies
+        // there hangs sign-in forever, so complete immediately instead.
+        if (OAuthCallbackLogic.shouldSkipCookieGate(url)) return false
         if (url.contains("spotify.com", ignoreCase = true)) {
             return !cookie.contains("sp_dc")
         }
@@ -188,6 +199,30 @@ fun EchoWebViewLoginDialog(
         when (request) {
             is WebViewRequest.Cookie -> {
                 scope.launch {
+                    if (OAuthCallbackLogic.shouldSkipCookieGate(url)) {
+                        // Loopback OAuth callback: deliver code/state to the
+                        // extension now; there are no cookies to wait for.
+                        val res = runCatching {
+                            withContext(Dispatchers.IO) { request.onStop(netReq, "") }
+                        }
+                        res.onSuccess { users ->
+                            val chosen = users?.firstOrNull()
+                            if (chosen != null) {
+                                completed = true
+                                view?.stopLoading()
+                                onSuccess(chosen)
+                            } else {
+                                inFlight = false
+                                completingSignIn = false
+                                onError("Sign-in did not return an account. Please try again.")
+                            }
+                        }.onFailure { err ->
+                            inFlight = false
+                            completingSignIn = false
+                            onError(err.message ?: "Sign-in failed.")
+                        }
+                        return@launch
+                    }
                     // Brief pause allows Set-Cookie headers to flush into CookieManager.
                     delay(250L)
                     var cookie = collectCookieString(url)
@@ -366,6 +401,11 @@ fun EchoWebViewLoginDialog(
                                     }
                                     if (request.stopUrlRegex.containsMatchIn(u)) {
                                         completingSignIn = true
+                                        if (OAuthCallbackLogic.isLoopbackCallback(u)) {
+                                            // Nothing listens on the loopback port;
+                                            // intercept instead of loading it.
+                                            view?.stopLoading()
+                                        }
                                         if (request !is WebViewRequest.Evaluate) {
                                             tryComplete(view, u, allowEval = false)
                                         }
@@ -394,6 +434,14 @@ fun EchoWebViewLoginDialog(
                                     error: WebResourceError?
                                 ) {
                                     super.onReceivedError(view, resourceRequest, error)
+                                    val failedUrl = resourceRequest?.url?.toString().orEmpty()
+                                    if (OAuthCallbackLogic.isLoopbackCallback(failedUrl) ||
+                                        request.stopUrlRegex.containsMatchIn(failedUrl)
+                                    ) {
+                                        // Expected: the callback is intercepted,
+                                        // not loaded. Completion is in progress.
+                                        return
+                                    }
                                     if (resourceRequest?.isForMainFrame == true) {
                                         loading = false
                                         loadError = error?.description?.toString()
@@ -437,6 +485,13 @@ fun EchoWebViewLoginDialog(
                                     }
                                     if (request.stopUrlRegex.containsMatchIn(u)) {
                                         completingSignIn = true
+                                        if (OAuthCallbackLogic.shouldSkipCookieGate(u)) {
+                                            // OAuth callback (e.g. 127.0.0.1): hand
+                                            // code/state to the extension and do
+                                            // not let the WebView load the URL.
+                                            tryComplete(view, u, allowEval = false)
+                                            return true
+                                        }
                                     }
                                     return false
                                 }
