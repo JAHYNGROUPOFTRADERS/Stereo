@@ -123,7 +123,7 @@ fun LibraryScreen(
                 GlassCard(
                     shape = RoundedCornerShape(GungunRadii.pill),
                     elevated = selected,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     onClick = { selectedTab = index }
                 ) {
                     Text(

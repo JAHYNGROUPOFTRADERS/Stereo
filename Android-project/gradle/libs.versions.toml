@@ -15,6 +15,8 @@ coil = "3.7.0"
 datastore = "1.2.1"
 junit = "4.13.2"
 echoCommon = "1.0.0"
+okhttp = "5.1.0"
+serialization = "1.9.0"
 
 [libraries]
 # Core & Lifecycle
@@ -59,6 +61,10 @@ coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp"
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
 
 echo-common = { group = "dev.brahmkshatriya.echo", name = "common-android", version.ref = "echoCommon" }
+# Host API for dynamically loaded extensions (also transitive via echo-common/Coil;
+# declared explicitly so the contract cannot silently drop out of the APK)
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }

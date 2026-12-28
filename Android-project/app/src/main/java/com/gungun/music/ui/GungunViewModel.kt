@@ -8,7 +8,9 @@ import com.gungun.music.GungunApplication
 import com.gungun.music.data.extension.ExtensionManager
 import com.gungun.music.data.extension.InstalledExtension
 import com.gungun.music.data.extension.ExtensionSettingItem
+import com.gungun.music.data.extension.LoginGuard
 import com.gungun.music.data.extension.PendingExtensionInstall
+import com.gungun.music.data.extension.SpotifySourceIds
 import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.SourceShelf
 import dev.brahmkshatriya.echo.common.helpers.WebViewRequest
@@ -60,7 +62,8 @@ data class OnlineUiState(
     val message: String? = null,
     val settingsSourceId: String? = null,
     val extensionSettings: List<ExtensionSettingItem> = emptyList(),
-    val extensionSettingsLoading: Boolean = false
+    val extensionSettingsLoading: Boolean = false,
+    val extensionSettingsMessage: String? = null
 )
 
 data class SourceLoginRequest(
@@ -184,11 +187,13 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
             var lastIds: Set<String> = emptySet()
             extensionManager.extensions.collect { installed ->
                 val currentIds = installed.map { it.id }.toSet()
+                val usable = installed.filter { !it.quarantined }
+                val usableIds = usable.map { it.id }.toSet()
                 val preferred = _onlineState.value.activeSourceId
                 val resolvedActive = when {
-                    preferred in currentIds -> preferred
-                    ExtensionManager.DEFAULT_SOURCE_ID in currentIds -> ExtensionManager.DEFAULT_SOURCE_ID
-                    installed.isNotEmpty() -> installed.first().id
+                    preferred in usableIds -> preferred
+                    ExtensionManager.DEFAULT_SOURCE_ID in usableIds -> ExtensionManager.DEFAULT_SOURCE_ID
+                    usable.isNotEmpty() -> usable.first().id
                     else -> preferred
                 }
                 _onlineState.update {
@@ -199,7 +204,7 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (currentIds != lastIds) {
                     lastIds = currentIds
-                    if (currentIds.isNotEmpty()) {
+                    if (usableIds.isNotEmpty()) {
                         loadOnlineDiscovery()
                     } else {
                         _onlineState.update {
@@ -245,12 +250,16 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
         val activeId = _onlineState.value.activeSourceId
         val activeSource = extensionManager.extensions.value.firstOrNull { it.id == activeId }
             ?: _onlineState.value.extensions.firstOrNull { it.id == activeId }
-        val spotifyNeedsLogin = activeId == ExtensionManager.SPOTIFY_SOURCE_ID &&
+        val spotifyNeedsLogin = SpotifySourceIds.isSpotifyId(activeId) &&
             activeSource?.supportsSignIn == true &&
             activeSource.signedInUserName.isNullOrBlank()
         if (spotifyNeedsLogin && !spotifyLoginPrompted) {
-            spotifyLoginPrompted = requestSourceLogin(
-                sourceId = ExtensionManager.SPOTIFY_SOURCE_ID,
+            // Mark prompted even when the Client ID guard routes to Settings,
+            // so closing Settings does not immediately reopen it. A manual
+            // Sign in tap always retries.
+            spotifyLoginPrompted = true
+            requestSourceLogin(
+                sourceId = activeId,
                 title = "Sign in to Spotify",
                 message = "Sign in to Spotify to load your playlists and Recently Played."
             )
@@ -291,19 +300,24 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
                     val authProblem = spotifyNeedsLogin || res.kind == OnlineErrorKind.UNAUTHORIZED
                     if (authProblem) {
                         if (!spotifyLoginPrompted) {
-                            spotifyLoginPrompted = requestSourceLogin(
-                                sourceId = ExtensionManager.SPOTIFY_SOURCE_ID,
+                            spotifyLoginPrompted = true
+                            requestSourceLogin(
+                                sourceId = activeId,
                                 title = "Sign in to Spotify",
                                 message = "Sign in to Spotify to load your playlists and Recently Played."
                             )
                         }
+                        // Never swallow the auth error: Explore must show why it
+                        // is empty, with a sign-in action, even if the prompt
+                        // could not be shown (e.g. Client ID missing).
                         _onlineState.update {
                             it.copy(
                                 trendingTracks = emptyList(),
                                 homeShelves = emptyList(),
                                 libraryShelves = libShelves,
                                 isLoadingTrending = false,
-                                trendingError = null
+                                trendingError = res.message.takeIf { msg -> msg.isNotBlank() }
+                                    ?: "Sign in to ${activeSource?.name ?: "this source"} to load your music."
                             )
                         }
                     } else if (libShelves.isNotEmpty()) {
@@ -419,18 +433,35 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val pendingLink = pendingSpotifyLink
             extensionManager.installConfirmed(pending)
-                .onSuccess {
+                .onSuccess { installed ->
+                    // Activate the new source synchronously so discovery does
+                    // not query a stale/default id before collectors resolve.
                     _onlineState.update {
                         it.copy(
+                            activeSourceId = installed.id,
                             message = "Source added.",
                             searchTracks = emptyList(),
                             searchQuery = ""
                         )
                     }
+                    preferences.setActiveSourceId(installed.id)
                     if (pendingLink != null) {
                         pendingSpotifyLink = null
                         _onlineState.update { it.copy(message = "Opening Spotify link…") }
                         openSpotifyLinkNow(pendingLink)
+                    } else if (SpotifySourceIds.isSpotifyId(installed.id) &&
+                        installed.signedInUserName.isNullOrBlank()
+                    ) {
+                        // Spotify cannot sign in until the Client ID is entered:
+                        // take the user straight to the right settings screen.
+                        _onlineState.update {
+                            it.copy(
+                                message = "Source added. Enter your Spotify Client ID, " +
+                                    "save, then tap Sign in."
+                            )
+                        }
+                        openExtensionSettings(installed.id)
+                        loadOnlineDiscovery()
                     } else {
                         loadOnlineDiscovery()
                     }
@@ -438,7 +469,7 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
                 .onFailure { error ->
                     pendingSpotifyLink = null
                     _onlineState.update {
-                        it.copy(message = "Install failed: ${error.message ?: "unknown error"}")
+                        it.copy(message = "Install failed: ${error.message ?: error.javaClass.simpleName}")
                     }
                 }
         }
@@ -451,8 +482,8 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _onlineState.update { it.copy(message = "Opening Spotify link…") }
             extensionManager.isInitialized.first { it }
-            val hasSpotify = extensionManager.extensions.value.any { it.id == ExtensionManager.SPOTIFY_SOURCE_ID }
-            if (!hasSpotify) {
+            val spotifyId = extensionManager.installedSpotifyId()
+            if (spotifyId == null) {
                 pendingSpotifyLink = trimmed
                 _onlineState.update { it.copy(message = "Add the Spotify source to open this link.") }
                 extensionManager.downloadSourcePackage(ExtensionManager.SPOTIFY_SOURCE_URL)
@@ -467,26 +498,28 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 return@launch
             }
-            val source = extensionManager.extensions.value.firstOrNull {
-                it.id == ExtensionManager.SPOTIFY_SOURCE_ID
-            }
+            val source = extensionManager.extensions.value.firstOrNull { it.id == spotifyId }
             if (source?.supportsSignIn == true && source.signedInUserName.isNullOrBlank()) {
                 pendingSpotifyLink = trimmed
                 if (requestSourceLogin(
-                        sourceId = ExtensionManager.SPOTIFY_SOURCE_ID,
+                        sourceId = spotifyId,
                         title = "Sign in to Spotify",
                         message = "Sign in to Spotify to open this link."
                     )
                 ) {
                     return@launch
                 }
+                // Login could not start (e.g. Client ID missing): settings
+                // were opened with guidance; do not try to load the link yet.
+                return@launch
             }
             openSpotifyLinkNow(trimmed)
         }
     }
 
     private suspend fun openSpotifyLinkNow(link: String) {
-        val sourceId = ExtensionManager.SPOTIFY_SOURCE_ID
+        val sourceId = extensionManager.installedSpotifyId()
+            ?: ExtensionManager.SPOTIFY_SOURCE_ID
         _onlineState.update {
             it.copy(
                 activeSourceId = sourceId,
@@ -555,11 +588,24 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeExtension(id: String) {
         viewModelScope.launch {
-            extensionManager.uninstall(id)
-            _onlineState.update {
-                it.copy(message = "Source removed.", searchTracks = emptyList(), searchQuery = "")
-            }
-            loadOnlineDiscovery()
+            runCatching { extensionManager.uninstall(id) }
+                .onSuccess {
+                    if (SpotifySourceIds.isSpotifyId(id)) spotifyLoginPrompted = false
+                    _onlineState.update {
+                        it.copy(
+                            message = "Source removed.",
+                            searchTracks = emptyList(),
+                            searchQuery = "",
+                            settingsSourceId = if (it.settingsSourceId == id) null else it.settingsSourceId
+                        )
+                    }
+                    loadOnlineDiscovery()
+                }
+                .onFailure { error ->
+                    _onlineState.update {
+                        it.copy(message = "Could not remove source: ${error.message ?: "unknown error"}")
+                    }
+                }
         }
     }
 
@@ -719,15 +765,37 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun getWebViewLoginRequest(sourceId: String): WebViewRequest<List<User>>? =
-        extensionManager.getWebViewLoginRequest(sourceId)
+        runCatching { extensionManager.getWebViewLoginRequest(sourceId) }.getOrNull()
 
+    /**
+     * Starts WebView sign-in. Never throws: a missing Client ID or any other
+     * extension error is shown to the user and, for missing configuration,
+     * routes straight to that source's Settings.
+     */
     fun requestSourceLogin(
         sourceId: String = ExtensionManager.SPOTIFY_SOURCE_ID,
         title: String = "Sign in",
         message: String? = null
     ): Boolean {
-        val req = extensionManager.getWebViewLoginRequest(sourceId) ?: return false
-        _loginRequest.value = SourceLoginRequest(sourceId, title, req)
+        val actualId = extensionManager.resolveSourceId(sourceId)
+        val req = try {
+            extensionManager.getWebViewLoginRequest(actualId)
+        } catch (t: Throwable) {
+            val detail = t.message?.takeIf { it.isNotBlank() }
+                ?: "Sign-in could not start for this source."
+            _onlineState.update { it.copy(message = detail) }
+            if (LoginGuard.looksLikeMissingConfig(detail)) {
+                openExtensionSettings(actualId)
+            }
+            return false
+        }
+        if (req == null) {
+            _onlineState.update {
+                it.copy(message = "Sign-in is not available for this source yet.")
+            }
+            return false
+        }
+        _loginRequest.value = SourceLoginRequest(actualId, title, req)
         if (message != null) {
             _onlineState.update { it.copy(message = message) }
         }
@@ -764,7 +832,7 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             val pending = pendingSpotifyLink
-            if (sourceId == ExtensionManager.SPOTIFY_SOURCE_ID && pending != null) {
+            if (SpotifySourceIds.isSpotifyId(sourceId) && pending != null) {
                 pendingSpotifyLink = null
                 openSpotifyLinkNow(pending)
             } else if (_onlineState.value.activeSourceId == sourceId) {
@@ -858,23 +926,35 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
     fun openExtensionSettings(sourceId: String) {
         _onlineState.update {
             it.copy(settingsSourceId = sourceId, extensionSettings = emptyList(),
-                extensionSettingsLoading = true)
+                extensionSettingsLoading = true, extensionSettingsMessage = null)
         }
         viewModelScope.launch {
-            val items = runCatching { extensionManager.getExtensionSettings(sourceId) }
-                .getOrDefault(emptyList())
-            _onlineState.update {
-                if (it.settingsSourceId == sourceId) {
-                    it.copy(extensionSettings = items, extensionSettingsLoading = false)
-                } else it
-            }
+            runCatching { extensionManager.getExtensionSettings(sourceId) }
+                .onSuccess { items ->
+                    _onlineState.update {
+                        if (it.settingsSourceId == sourceId) {
+                            it.copy(extensionSettings = items, extensionSettingsLoading = false)
+                        } else it
+                    }
+                }
+                .onFailure { error ->
+                    _onlineState.update {
+                        if (it.settingsSourceId == sourceId) {
+                            it.copy(
+                                extensionSettingsLoading = false,
+                                extensionSettingsMessage =
+                                    "Could not load settings: ${error.message ?: "unknown error"}"
+                            )
+                        } else it
+                    }
+                }
         }
     }
 
     fun closeExtensionSettings() {
         _onlineState.update {
             it.copy(settingsSourceId = null, extensionSettings = emptyList(),
-                extensionSettingsLoading = false)
+                extensionSettingsLoading = false, extensionSettingsMessage = null)
         }
     }
 
@@ -887,17 +967,50 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             runCatching { extensionManager.updateExtensionSetting(sourceId, item) }
-                .onFailure {
-                    _onlineState.update { it.copy(message = "Could not save source setting.") }
+                .onSuccess { saved ->
+                    _onlineState.update {
+                        it.copy(
+                            extensionSettingsMessage = if (saved) {
+                                "Saved."
+                            } else {
+                                "Could not save \"${item.title}\". Please try again."
+                            }
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _onlineState.update {
+                        it.copy(
+                            extensionSettingsMessage =
+                                "Could not save \"${item.title}\": ${error.message ?: "unknown error"}"
+                        )
+                    }
                 }
         }
     }
 
     fun clickExtensionSetting(key: String) {
         val sourceId = _onlineState.value.settingsSourceId ?: return
+        val title = _onlineState.value.extensionSettings.firstOrNull { it.key == key }?.title
         viewModelScope.launch {
             runCatching { extensionManager.clickExtensionSetting(sourceId, key) }
-            openExtensionSettings(sourceId)
+                .onSuccess {
+                    _onlineState.update {
+                        it.copy(
+                            extensionSettingsMessage =
+                                if (title != null) "$title: OK." else "Done."
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _onlineState.update {
+                        it.copy(
+                            extensionSettingsMessage =
+                                error.message?.takeIf { msg -> msg.isNotBlank() }
+                                    ?: "That action failed."
+                        )
+                    }
+                }
         }
     }
 

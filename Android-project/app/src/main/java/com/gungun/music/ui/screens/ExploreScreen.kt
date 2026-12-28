@@ -34,6 +34,9 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -76,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import com.gungun.music.data.extension.ExtensionManager
 import com.gungun.music.data.extension.ExtensionSettingItem
 import com.gungun.music.data.extension.ExtensionSettingKind
+import com.gungun.music.data.extension.InstalledExtension
+import com.gungun.music.data.extension.SpotifySourceIds
 import com.gungun.music.domain.model.PlaybackState
 import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.Track
@@ -99,6 +104,8 @@ private const val YOUTUBE_SOURCE_URL = com.gungun.music.data.extension.StereoSou
 private const val JIOSAAVN_SOURCE_URL = com.gungun.music.data.extension.StereoSources.JIOSAAVN_SOURCE_URL
 private const val SPOTIFY_SOURCE_URL = com.gungun.music.data.extension.StereoSources.SPOTIFY_SOURCE_URL
 private const val SOURCE_REPO_DISPLAY = com.gungun.music.data.extension.StereoSources.REPO_DISPLAY
+private const val SPOTIFY_REPO_DISPLAY =
+    com.gungun.music.data.extension.StereoSources.SPOTIFY_CONNECT_REPO_DISPLAY
 
 private enum class YtFilterChip(val label: String) {
     ALL("All"),
@@ -137,12 +144,15 @@ fun ExploreScreen(
     onCloseExtensionSettings: () -> Unit = {},
     onUpdateExtensionSetting: (ExtensionSettingItem) -> Unit = {},
     onClickExtensionSetting: (String) -> Unit = {},
+    onRemoveExtension: (String) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val palette = GungunTheme.palette
-    val hasSources = onlineState.extensions.isNotEmpty()
-    val activeSource = onlineState.extensions.firstOrNull { it.id == onlineState.activeSourceId }
-        ?: onlineState.extensions.firstOrNull()
+    val usableExtensions = onlineState.extensions.filter { !it.quarantined }
+    val quarantinedExtensions = onlineState.extensions.filter { it.quarantined }
+    val hasSources = usableExtensions.isNotEmpty()
+    val activeSource = usableExtensions.firstOrNull { it.id == onlineState.activeSourceId }
+        ?: usableExtensions.firstOrNull()
     val isLibraryFeedMode = activeSource?.supportsLibrary == true ||
         activeSource?.id == ExtensionManager.YOUTUBE_SOURCE_ID
 
@@ -150,7 +160,12 @@ fun ExploreScreen(
     var showManageDialog by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
     var ytFilter by remember { mutableStateOf(YtFilterChip.ALL) }
-    var loginError by remember { mutableStateOf<String?>(null) }
+    var removeTarget by remember { mutableStateOf<InstalledExtension?>(null) }
+    // Unsaved text-field edits in the source settings dialog, by setting key.
+    // "Done" (and dismissing) saves these instead of silently discarding them.
+    var pendingTextEdits by remember(onlineState.settingsSourceId) {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
 
     val installLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -158,16 +173,32 @@ fun ExploreScreen(
         if (uri != null) onInstallExtension(uri)
     }
 
-    loginError?.let { msg ->
+    // Remove-source confirmation (also the repair path for quarantined sources).
+    removeTarget?.let { target ->
         AlertDialog(
-            onDismissRequest = { loginError = null },
+            onDismissRequest = { removeTarget = null },
             containerColor = palette.surfaceCard,
-                    shape = RoundedCornerShape(GungunRadii.xl),
-            title = { Text("Sign-in issue", color = palette.primaryText) },
-            text = { Text(msg, color = palette.secondaryText) },
+            shape = RoundedCornerShape(GungunRadii.xl),
+            title = { Text("Remove ${target.name}?", color = palette.primaryText) },
+            text = {
+                Text(
+                    text = "This deletes the source package, its sign-in and its settings " +
+                        "from Stereo. You can add it again later.",
+                    color = palette.secondaryText
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { loginError = null }) {
-                    Text("OK", color = palette.accent)
+                TextButton(onClick = {
+                    removeTarget = null
+                    showManageDialog = false
+                    onRemoveExtension(target.id)
+                }) {
+                    Text("Remove", color = palette.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeTarget = null }) {
+                    Text("Cancel", color = palette.secondaryText)
                 }
             }
         )
@@ -357,10 +388,14 @@ fun ExploreScreen(
     // Add source dialog — verified GitHub release links + local .eapk file picker.
     if (showAddSourceDialog) {
         val sources = listOf(
-            Triple("Download source", "download-source.eapk", DOWNLOAD_SOURCE_URL),
-            Triple("YouTube source", "youtube-source.eapk", YOUTUBE_SOURCE_URL),
-            Triple("JioSaavn source", "jiosaavn-source.eapk", JIOSAAVN_SOURCE_URL),
-            Triple("Spotify source", "spotify-source.eapk", SPOTIFY_SOURCE_URL)
+            Triple("Download source", "$SOURCE_REPO_DISPLAY/download-source.eapk", DOWNLOAD_SOURCE_URL),
+            Triple("YouTube source", "$SOURCE_REPO_DISPLAY/youtube-source.eapk", YOUTUBE_SOURCE_URL),
+            Triple("JioSaavn source", "$SOURCE_REPO_DISPLAY/jiosaavn-source.eapk", JIOSAAVN_SOURCE_URL),
+            Triple(
+                "Spotify Connect source",
+                "$SPOTIFY_REPO_DISPLAY/spotify_connect.eapk",
+                SPOTIFY_SOURCE_URL
+            )
         )
         AlertDialog(
             onDismissRequest = { showAddSourceDialog = false },
@@ -380,7 +415,7 @@ fun ExploreScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.secondaryText
                     )
-                    sources.forEach { (label, file, url) ->
+                    sources.forEach { (label, origin, url) ->
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(GungunSpacing.sm),
@@ -399,7 +434,7 @@ fun ExploreScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$SOURCE_REPO_DISPLAY/$file",
+                                        text = origin,
                                         style = GungunMonoStyle,
                                         color = palette.secondaryText,
                                         maxLines = 1,
@@ -432,7 +467,8 @@ fun ExploreScreen(
         )
     }
 
-    // Manage sources dialog — radio selection only (no Delete button).
+    // Manage sources dialog — select, settings, remove; quarantined sources
+    // stay visible with the reason and a repair path.
     if (showManageDialog) {
         AlertDialog(
             onDismissRequest = { showManageDialog = false },
@@ -454,62 +490,123 @@ fun ExploreScreen(
                     )
                 } else {
                     LazyColumn(
-                        modifier = Modifier.heightIn(max = 320.dp),
+                        modifier = Modifier.heightIn(max = 420.dp),
                         verticalArrangement = Arrangement.spacedBy(GungunSpacing.xs)
                     ) {
                         items(onlineState.extensions, key = { "dlg_${it.id}" }) { ext ->
-                            val selected = ext.id == activeSource?.id
+                            val selected = ext.id == activeSource?.id && !ext.quarantined
                             GlassCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 elevated = selected,
                                 contentPadding = PaddingValues(GungunSpacing.sm),
-                                onClick = {
+                                onClick = if (ext.quarantined) null else ({
                                     onSelectSource(ext.id)
                                     showManageDialog = false
-                                }
+                                })
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(
-                                        selected = selected,
-                                        onClick = {
-                                            onSelectSource(ext.id)
-                                            showManageDialog = false
-                                        },
-                                        colors = RadioButtonDefaults.colors(
-                                            selectedColor = palette.accent,
-                                            unselectedColor = palette.secondaryText
-                                        )
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ext.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = if (selected) palette.accent else palette.primaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val subtitle = when {
-                                            !ext.signedInUserName.isNullOrBlank() -> ext.signedInUserName
-                                            selected -> "Active source"
-                                            else -> ext.description ?: "Tap to use this source"
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!ext.quarantined) {
+                                            RadioButton(
+                                                selected = selected,
+                                                onClick = {
+                                                    onSelectSource(ext.id)
+                                                    showManageDialog = false
+                                                },
+                                                colors = RadioButtonDefaults.colors(
+                                                    selectedColor = palette.accent,
+                                                    unselectedColor = palette.secondaryText
+                                                )
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Rounded.WarningAmber,
+                                                contentDescription = null,
+                                                tint = palette.warning,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            )
                                         }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = ext.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = if (selected) palette.accent else palette.primaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "v${ext.version}" +
+                                                    (ext.description?.let { " · $it" } ?: ""),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.secondaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        SourceStatusChip(ext = ext, isActive = selected)
+                                    }
+                                    if (ext.quarantined) {
                                         Text(
-                                            text = subtitle,
+                                            text = ext.quarantineReason
+                                                ?: "This source was not loaded.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = palette.secondaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            color = palette.warning
                                         )
                                     }
-                                    IconButton(onClick = {
-                                        showManageDialog = false
-                                        onOpenExtensionSettings(ext.id)
-                                    }) {
-                                        Icon(
-                                            Icons.Rounded.Tune,
-                                            contentDescription = "Source settings",
-                                            tint = palette.accent
-                                        )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(GungunSpacing.xs),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (ext.quarantined) {
+                                            TextButton(onClick = {
+                                                showManageDialog = false
+                                                showAddSourceDialog = true
+                                            }) {
+                                                Icon(
+                                                    Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Re-add source", color = palette.accent)
+                                            }
+                                        } else {
+                                            TextButton(onClick = {
+                                                showManageDialog = false
+                                                onOpenExtensionSettings(ext.id)
+                                            }) {
+                                                Icon(
+                                                    Icons.Rounded.Settings,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Settings", color = palette.accent)
+                                            }
+                                            if (ext.supportsSignIn &&
+                                                ext.signedInUserName.isNullOrBlank()
+                                            ) {
+                                                TextButton(onClick = {
+                                                    showManageDialog = false
+                                                    onRequestLogin(ext.id)
+                                                }) {
+                                                    Text("Sign in", color = palette.accent)
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { removeTarget = ext }) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = null,
+                                                tint = palette.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Remove", color = palette.error)
+                                        }
                                     }
                                 }
                             }
@@ -534,37 +631,69 @@ fun ExploreScreen(
     }
 
     // Extension settings dialog (e.g. Spotify Client ID entry).
+    // "Done" saves any typed-but-unsaved text instead of discarding it.
     onlineState.settingsSourceId?.let { settingsSourceId ->
         val sourceName = onlineState.extensions.firstOrNull { it.id == settingsSourceId }?.name
             ?: "Source"
+        val savePendingAndClose = {
+            val edits = pendingTextEdits
+            if (edits.isNotEmpty()) {
+                onlineState.extensionSettings
+                    .filter { it.kind == ExtensionSettingKind.TEXT && it.key in edits }
+                    .forEach { item ->
+                        onUpdateExtensionSetting(item.copy(textValue = edits.getValue(item.key)))
+                    }
+                pendingTextEdits = emptyMap()
+            }
+            onCloseExtensionSettings()
+        }
         AlertDialog(
-            onDismissRequest = onCloseExtensionSettings,
+            onDismissRequest = savePendingAndClose,
             containerColor = palette.surfaceCard,
             shape = RoundedCornerShape(GungunRadii.xl),
             title = { Text("$sourceName settings", color = palette.primaryText) },
             text = {
-                when {
-                    onlineState.extensionSettingsLoading ->
-                        Text("Loading settings…", color = palette.secondaryText)
-                    onlineState.extensionSettings.isEmpty() ->
-                        Text("This source has no settings.", color = palette.secondaryText)
-                    else -> LazyColumn(
-                        modifier = Modifier.heightIn(max = 480.dp),
-                        verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
-                    ) {
-                        items(onlineState.extensionSettings, key = { it.key + it.kind.name }) { item ->
-                            ExtensionSettingRow(
-                                item = item,
-                                onUpdate = onUpdateExtensionSetting,
-                                onClick = { onClickExtensionSetting(item.key) }
-                            )
+                Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
+                    onlineState.extensionSettingsMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (msg.startsWith("Saved") || msg.endsWith("OK.")) {
+                                palette.success
+                            } else {
+                                palette.warning
+                            }
+                        )
+                    }
+                    when {
+                        onlineState.extensionSettingsLoading ->
+                            Text("Loading settings…", color = palette.secondaryText)
+                        onlineState.extensionSettings.isEmpty() ->
+                            Text("This source has no settings.", color = palette.secondaryText)
+                        else -> LazyColumn(
+                            modifier = Modifier.heightIn(max = 480.dp),
+                            verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
+                        ) {
+                            items(onlineState.extensionSettings, key = { it.key + it.kind.name }) { item ->
+                                ExtensionSettingRow(
+                                    item = item,
+                                    onUpdate = { updated ->
+                                        pendingTextEdits = pendingTextEdits - updated.key
+                                        onUpdateExtensionSetting(updated)
+                                    },
+                                    onClick = { onClickExtensionSetting(item.key) },
+                                    onTextChange = { key, value ->
+                                        pendingTextEdits = pendingTextEdits + (key to value)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = onCloseExtensionSettings) {
-                    Text("Done", color = palette.accent)
+                TextButton(onClick = savePendingAndClose) {
+                    Text("Save & Done", color = palette.accent)
                 }
             }
         )
@@ -588,15 +717,15 @@ fun ExploreScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Stereo",
+                        text = "Explore",
                         style = MaterialTheme.typography.displayLarge,
                         color = palette.primaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Your Music. Your Mood. Your Rules.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Online sources & discovery",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = palette.secondaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -614,7 +743,7 @@ fun ExploreScreen(
                                     .background(palette.surfaceGlassElevated)
                                     .border(1.dp, palette.glassBorder, RoundedCornerShape(GungunRadii.pill))
                                     .clickable { showManageDialog = true }
-                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -624,7 +753,7 @@ fun ExploreScreen(
                                 )
                                 Text(
                                     text = activeSource.signedInUserName?.takeIf { it.isNotBlank() } ?: activeSource.name,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = palette.primaryText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -633,17 +762,37 @@ fun ExploreScreen(
                             if (activeSource.supportsSignIn && activeSource.signedInUserName == null) {
                                 Text(
                                     text = "Sign in",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = palette.onAccent,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(GungunRadii.pill))
                                         .background(palette.accent)
                                         .clickable {
-                                            if (!onRequestLogin(activeSource.id)) {
-                                                loginError = "Sign-in is not ready yet. Please try again."
-                                            }
+                                            onRequestLogin(activeSource.id)
                                         }
-                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(GungunRadii.pill))
+                                    .background(palette.surfaceGlassElevated)
+                                    .border(1.dp, palette.glassBorder, RoundedCornerShape(GungunRadii.pill))
+                                    .clickable { onOpenExtensionSettings(activeSource.id) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Settings,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Settings",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.primaryText
                                 )
                             }
                         }
@@ -676,6 +825,16 @@ fun ExploreScreen(
                                     showManageDialog = true
                                 }
                             )
+                            if (activeSource != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Source settings") },
+                                    leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenExtensionSettings(activeSource.id)
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Add source") },
                                 leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -691,9 +850,7 @@ fun ExploreScreen(
                                         leadingIcon = { Icon(Icons.Rounded.AccountCircle, contentDescription = null) },
                                         onClick = {
                                             showMenu = false
-                                            if (!onRequestLogin(activeSource.id)) {
-                                                loginError = "Sign-in is not ready yet. Please try again."
-                                            }
+                                            onRequestLogin(activeSource.id)
                                         }
                                     )
                                 } else {
@@ -731,6 +888,110 @@ fun ExploreScreen(
                         )
                         IconButton(onClick = onDismissMessage) {
                             Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = palette.secondaryText)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quarantined sources: visible with reason + repair path, never silent.
+        if (quarantinedExtensions.isNotEmpty()) {
+            item {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = GungunSpacing.md),
+                    elevated = true
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.xs)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
+                        ) {
+                            Icon(
+                                Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = palette.warning
+                            )
+                            Text(
+                                text = "A source needs attention",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.primaryText
+                            )
+                        }
+                        quarantinedExtensions.forEach { ext ->
+                            Text(
+                                text = "${ext.name}: ${ext.quarantineReason ?: "not loaded"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText
+                            )
+                        }
+                        GlassButton(
+                            text = "Manage sources",
+                            primary = true,
+                            onClick = { showManageDialog = true }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sign-in CTA: Explore must never be blank without a clear next step.
+        if (activeSource != null && activeSource.supportsSignIn &&
+            activeSource.signedInUserName.isNullOrBlank()
+        ) {
+            item {
+                val isSpotify = SpotifySourceIds.isSpotifyId(activeSource.id)
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = GungunSpacing.md),
+                    elevated = true
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.xs)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
+                        ) {
+                            Icon(
+                                Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Sign in to ${activeSource.name}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.primaryText
+                                )
+                                Text(
+                                    text = if (isSpotify) {
+                                        "First add your Spotify Client ID in Settings, " +
+                                            "then sign in to load your playlists."
+                                    } else {
+                                        "Connect your account to see your playlists " +
+                                            "and personalized picks."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondaryText
+                                )
+                            }
+                            SourceStatusChip(ext = activeSource, isActive = true)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(GungunSpacing.sm)) {
+                            GlassButton(
+                                text = "Settings",
+                                icon = Icons.Rounded.Settings,
+                                onClick = { onOpenExtensionSettings(activeSource.id) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassButton(
+                                text = "Sign in",
+                                primary = true,
+                                onClick = { onRequestLogin(activeSource.id) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -818,7 +1079,9 @@ fun ExploreScreen(
                 EmptyState(
                     icon = Icons.Rounded.MusicNote,
                     title = "No online source added",
-                    message = "Add a source from the 3-dots menu to play online music. You can browse your offline music in Search."
+                    message = "Add a source to play online music. You can browse your offline music in Search.",
+                    actionLabel = "Add source",
+                    onActionClick = { showAddSourceDialog = true }
                 )
             }
             return@LazyColumn
@@ -852,42 +1115,6 @@ fun ExploreScreen(
                                 text = chip.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (selected) palette.onAccent else palette.primaryText
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (activeSource.supportsSignIn && activeSource.signedInUserName == null && ytFilter == YtFilterChip.ALL) {
-                item {
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = GungunSpacing.md),
-                        elevated = true
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountCircle,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(34.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Connect your account", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
-                                Text("See your playlists, liked mixes, and personalized picks.", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                            }
-                            GlassButton(
-                                text = "Sign in",
-                                primary = true,
-                                onClick = {
-                                    if (!onRequestLogin(activeSource.id)) {
-                                        loginError = "Sign-in is not ready yet. Please try again."
-                                    }
-                                }
                             )
                         }
                     }
@@ -1396,7 +1623,8 @@ private fun YouTubeSquareCard(
 private fun ExtensionSettingRow(
     item: ExtensionSettingItem,
     onUpdate: (ExtensionSettingItem) -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onTextChange: (String, String) -> Unit = { _, _ -> }
 ) {
     val palette = GungunTheme.palette
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1413,7 +1641,10 @@ private fun ExtensionSettingRow(
                 var text by remember(item.key, item.textValue) { mutableStateOf(item.textValue) }
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = {
+                        text = it
+                        onTextChange(item.key, it)
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1487,4 +1718,28 @@ private fun ExtensionSettingRow(
             ExtensionSettingKind.CATEGORY -> Unit
         }
     }
+}
+
+
+@Composable
+private fun SourceStatusChip(ext: InstalledExtension, isActive: Boolean) {
+    val palette = GungunTheme.palette
+    val (label, color) = when {
+        ext.quarantined -> "Quarantined" to palette.warning
+        !ext.signedInUserName.isNullOrBlank() -> "Signed in" to palette.success
+        ext.supportsSignIn -> "Sign-in needed" to palette.accent
+        isActive -> "Active" to palette.success
+        else -> "Ready" to palette.secondaryText
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(GungunRadii.pill))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(GungunRadii.pill))
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
 }

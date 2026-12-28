@@ -74,7 +74,10 @@ data class InstalledExtension(
     val signatureStatus: ExtensionSignatureStatus = ExtensionSignatureStatus.UNSIGNED,
     val signerSha256: String? = null,
     val signerDn: String? = null,
-    val packageSha256: String? = null
+    val packageSha256: String? = null,
+    /** True when the package is installed but was not loaded (see [quarantineReason]). */
+    val quarantined: Boolean = false,
+    val quarantineReason: String? = null
 )
 
 /**
@@ -171,6 +174,9 @@ class ExtensionManager(
         readAndroidApkSignature(file)
     }
 
+    /** Why each installed-but-not-loaded extension was quarantined, by id. */
+    private val quarantineReasons = ConcurrentHashMap<String, String>()
+
     private val _extensions = MutableStateFlow<List<InstalledExtension>>(emptyList())
     val extensions: StateFlow<List<InstalledExtension>> = _extensions.asStateFlow()
 
@@ -199,8 +205,9 @@ class ExtensionManager(
                     ensureLoaded(entity)
                     val ext = loaded[entity.id] ?: return@runCatching
                     val user = (ext as? EchoExtensionAdapter)?.let {
-                        if (it.supportsWebViewLogin) runCatching { it.getCurrentUser() }.getOrNull() else null
+                        if (it.supportsWebViewLogin) currentUserOrNull(it) else null
                     }
+                    quarantineReasons.remove(entity.id)
                     active += entity.toInstalled(
                         supportsSignIn = (ext as? EchoExtensionAdapter)?.supportsWebViewLogin == true,
                         supportsLibrary = (ext as? EchoExtensionAdapter)?.supportsLibraryFeed == true,
@@ -208,8 +215,19 @@ class ExtensionManager(
                         trust = trustStore.getRecord(entity.id)
                     )
                 }.onFailure {
-                    // Keep the DB entry so transient failures never permanently drop a source.
-                    android.util.Log.e("ExtensionManager", "Failed to load extension ${entity.id} (${it.javaClass.simpleName})")
+                    // Keep the DB entry so transient failures never permanently drop a source,
+                    // but surface the quarantined state instead of silently hiding it.
+                    // (The download source lives outside [loaded]; it is not quarantined.)
+                    android.util.Log.e("ExtensionManager", "Failed to load extension ${entity.id}", it)
+                    if (entity.id != downloadExtId) {
+                        val reason = quarantineReasonFor(it)
+                        quarantineReasons[entity.id] = reason
+                        active += entity.toInstalled(
+                            trust = trustStore.getRecord(entity.id),
+                            quarantined = true,
+                            quarantineReason = reason
+                        )
+                    }
                 }
             }
             _extensions.value = active
@@ -423,8 +441,10 @@ class ExtensionManager(
                         ensureLoaded(newEntity, fresh = true)
                         trustStore.saveRecord(newTrustRecord)
                         kotlinx.coroutines.runBlocking { dao.upsert(newEntity) }
+                        quarantineReasons.remove(id)
                         kotlinx.coroutines.runBlocking { publish() }
-                        installed = newEntity.toInstalled(trust = newTrustRecord)
+                        installed = _extensions.value.firstOrNull { it.id == id }
+                            ?: newEntity.toInstalled(trust = newTrustRecord)
                     },
                     onRollback = {
                         unload(id)
@@ -439,6 +459,12 @@ class ExtensionManager(
                     }
                 )
                 installed ?: error("Extension installation did not produce an active instance.")
+            }.recoverCatching { error ->
+                // Never surface a bare "unknown error": log the full stack and
+                // hand the UI the real cause (e.g. NoClassDefFoundError from a
+                // missing host library, wrapped by reflection).
+                android.util.Log.e("ExtensionManager", "Extension install failed for ${pending.id}", error)
+                throw IllegalStateException(describeInstallError(error), error)
             }
 
     // NOTE: there is deliberately no inspect+install shortcut. Every package
@@ -465,6 +491,7 @@ class ExtensionManager(
                     optRoot.listFiles { f -> f.name.startsWith("${id}_") }?.forEach { it.deleteRecursively() }
                 }
                 runCatching { trustStore.removeRecord(id) }
+                quarantineReasons.remove(id)
                 publish()
             } finally {
                 extMutex.unlock()
@@ -533,8 +560,24 @@ class ExtensionManager(
         }
 
     fun getWebViewLoginRequest(sourceId: String): WebViewRequest<List<User>>? {
-        return (loaded[sourceId] as? EchoExtensionAdapter)?.getWebViewLoginRequest()
+        val actualId = resolveSourceId(sourceId)
+        return (loaded[actualId] as? EchoExtensionAdapter)?.getWebViewLoginRequest()
     }
+
+    /**
+     * Resolves a Spotify alias (`spotify` / `spotify_connect`) to whichever
+     * Spotify package is actually installed; other ids pass through.
+     */
+    fun resolveSourceId(sourceId: String): String =
+        if (SpotifySourceIds.isSpotifyId(sourceId)) {
+            SpotifySourceIds.findInstalledId(loaded.keys) ?: sourceId
+        } else {
+            sourceId
+        }
+
+    /** Installed Spotify extension id (either package), or null. */
+    fun installedSpotifyId(): String? =
+        SpotifySourceIds.findInstalledId(_extensions.value.filter { !it.quarantined }.map { it.id })
 
     suspend fun completeLogin(sourceId: String, user: User): Result<Unit> =
         withContext(Dispatchers.IO) {
@@ -863,6 +906,7 @@ class ExtensionManager(
     /** Opens a shared source link (Spotify track, playlist, album or Liked Songs) and loads its tracks. */
     suspend fun loadSourceLink(url: String, sourceId: String = SPOTIFY_SOURCE_ID): OnlineResult<LinkContent> =
         withContext(Dispatchers.IO) {
+            val sourceId = resolveSourceId(sourceId)
             val adapter = loaded[sourceId] as? EchoExtensionAdapter
                 ?: return@withContext OnlineResult.Error(
                     message = "The Spotify source is not added yet.",
@@ -971,15 +1015,22 @@ class ExtensionManager(
                 ?.forEach { it.deleteRecursively() }
         }
         val classLoader = DexClassLoader(file.absolutePath, optDir.absolutePath, nativeLibPath, context.classLoader)
-        val clazz = classLoader.loadClass(entity.entryClass)
+        val clazz = try {
+            classLoader.loadClass(entity.entryClass)
+        } catch (t: Throwable) {
+            android.util.Log.e("ExtensionManager", "Extension class load failed for ${entity.id}", t)
+            throw IllegalStateException(
+                "Could not load extension class ${entity.entryClass}: ${describeInstallError(t)}", t
+            )
+        }
         when {
             GungunMusicExtension::class.java.isAssignableFrom(clazz) -> {
-                val instance = clazz.getDeclaredConstructor().newInstance() as GungunMusicExtension
+                val instance = instantiateEntryClass(clazz, entity) as GungunMusicExtension
                 instance.onAttach(context.applicationContext)
                 loaded[entity.id] = instance
             }
             DownloadClient::class.java.isAssignableFrom(clazz) && !HomeFeedClient::class.java.isAssignableFrom(clazz) -> {
-                val dc = clazz.getDeclaredConstructor().newInstance() as DownloadClient
+                val dc = instantiateEntryClass(clazz, entity) as DownloadClient
                 val secureStore = SecureCredentialStore.forExtension(context.applicationContext, entity.id)
                 runCatching { dc.setSettings(EchoExtensionAdapter.SecureEchoSettings(secureStore)) }
                 val ready = CompletableDeferred<Boolean>()
@@ -999,7 +1050,7 @@ class ExtensionManager(
                 android.util.Log.i("ExtensionManager", "Loaded download source: ${entity.id}")
             }
             ExtensionClient::class.java.isAssignableFrom(clazz) -> {
-                val echoClient = clazz.getDeclaredConstructor().newInstance() as ExtensionClient
+                val echoClient = instantiateEntryClass(clazz, entity) as ExtensionClient
                 val instance = EchoExtensionAdapter(
                     id = entity.id,
                     displayName = entity.name,
@@ -1090,19 +1141,53 @@ class ExtensionManager(
     private suspend fun publish() {
         val entities = runCatching { dao.getAll() }.getOrDefault(emptyList())
         _extensions.value = entities
-            .filter { loaded.containsKey(it.id) }
+            .filter { loaded.containsKey(it.id) || it.id != downloadExtId }
             .map { entity ->
                 val ext = loaded[entity.id]
-                val user = (ext as? EchoExtensionAdapter)?.let {
-                    if (it.supportsWebViewLogin) runCatching { it.getCurrentUser() }.getOrNull() else null
+                if (ext == null) {
+                    // Installed but not loaded: show it as quarantined with the
+                    // reason instead of making the source silently disappear.
+                    val reason = quarantineReasons[entity.id]
+                        ?: "This source could not be loaded. Remove it and add it again to verify it."
+                    entity.toInstalled(
+                        trust = trustStore.getRecord(entity.id),
+                        quarantined = true,
+                        quarantineReason = reason
+                    )
+                } else {
+                    val user = (ext as? EchoExtensionAdapter)?.let {
+                        if (it.supportsWebViewLogin) currentUserOrNull(it) else null
+                    }
+                    entity.toInstalled(
+                        supportsSignIn = (ext as? EchoExtensionAdapter)?.supportsWebViewLogin == true,
+                        supportsLibrary = (ext as? EchoExtensionAdapter)?.supportsLibraryFeed == true,
+                        signedInUserName = user?.name?.takeIf { it.isNotBlank() },
+                        trust = trustStore.getRecord(entity.id)
+                    )
                 }
-                entity.toInstalled(
-                    supportsSignIn = (ext as? EchoExtensionAdapter)?.supportsWebViewLogin == true,
-                    supportsLibrary = (ext as? EchoExtensionAdapter)?.supportsLibraryFeed == true,
-                    signedInUserName = user?.name?.takeIf { it.isNotBlank() },
-                    trust = trustStore.getRecord(entity.id)
-                )
             }
+    }
+
+    /** Current user with a short timeout so a hung network call cannot stall the source list. */
+    private suspend fun currentUserOrNull(adapter: EchoExtensionAdapter): User? =
+        runCatching {
+            withTimeoutOrNull(CURRENT_USER_TIMEOUT_MS) { adapter.getCurrentUser() }
+        }.getOrNull()
+
+    private fun quarantineReasonFor(error: Throwable): String {
+        val message = error.message.orEmpty()
+        return when {
+            "no trust record" in message ->
+                "Installed by an older Stereo version without security verification. " +
+                    "Remove it and add the source again so it can be verified."
+            "integrity" in message.lowercase() || "modified" in message.lowercase() ->
+                "The installed package changed on disk and was not loaded. " +
+                    "Remove it and add the source again."
+            "missing" in message.lowercase() ->
+                "The installed package file is missing. Remove it and add the source again."
+            message.isNotBlank() -> message
+            else -> "This source could not be loaded. Remove it and add it again."
+        }
     }
 
     private data class Manifest(
@@ -1175,7 +1260,9 @@ class ExtensionManager(
         supportsSignIn: Boolean = false,
         supportsLibrary: Boolean = false,
         signedInUserName: String? = null,
-        trust: ExtensionTrustRecord? = null
+        trust: ExtensionTrustRecord? = null,
+        quarantined: Boolean = false,
+        quarantineReason: String? = null
     ) = InstalledExtension(
         id = id,
         name = name,
@@ -1190,7 +1277,9 @@ class ExtensionManager(
         signatureStatus = trust?.signatureStatus ?: ExtensionSignatureStatus.UNSIGNED,
         signerSha256 = trust?.signerSha256,
         signerDn = trust?.signerDn,
-        packageSha256 = trust?.packageSha256
+        packageSha256 = trust?.packageSha256,
+        quarantined = quarantined,
+        quarantineReason = quarantineReason
     )
 
     /** Settings declared by an installed Echo source, with current values. */
@@ -1199,19 +1288,53 @@ class ExtensionManager(
             (loaded[sourceId] as? EchoExtensionAdapter)?.settingItems().orEmpty()
         }
 
-    suspend fun updateExtensionSetting(sourceId: String, item: ExtensionSettingItem) {
+    /** Returns false when the value could not be persisted. */
+    suspend fun updateExtensionSetting(sourceId: String, item: ExtensionSettingItem): Boolean =
         withContext(Dispatchers.IO) {
-            (loaded[sourceId] as? EchoExtensionAdapter)?.updateSetting(item)
+            (loaded[sourceId] as? EchoExtensionAdapter)?.updateSetting(item) ?: false
         }
-    }
 
     suspend fun clickExtensionSetting(sourceId: String, key: String) {
         withContext(Dispatchers.IO) {
-            (loaded[sourceId] as? EchoExtensionAdapter)?.clickSetting(key)
+            val adapter = loaded[sourceId] as? EchoExtensionAdapter
+                ?: error("The source is not available.")
+            adapter.clickSetting(key)
         }
     }
 
+    /** Reflective construction, unwrapping InvocationTargetException (null message). */
+    private fun instantiateEntryClass(clazz: Class<*>, entity: ExtensionEntity): Any =
+        try {
+            clazz.getDeclaredConstructor().newInstance()
+        } catch (t: Throwable) {
+            val cause = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+            android.util.Log.e("ExtensionManager", "Extension init failed for ${entity.id}", cause)
+            throw IllegalStateException(
+                "Extension ${entity.name} failed to initialise: ${describeInstallError(cause)}",
+                cause
+            )
+        }
+
     companion object {
+        /** Human-readable cause chain; never blank, never just "unknown error". */
+        internal fun describeInstallError(error: Throwable): String {
+            val parts = mutableListOf<String>()
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 4) {
+                val unwrapped =
+                    (current as? java.lang.reflect.InvocationTargetException)?.targetException
+                        ?: current
+                val label = unwrapped.javaClass.simpleName.ifBlank { "Error" }
+                val message = unwrapped.message?.takeIf { it.isNotBlank() }
+                val part = if (message != null) "$label: $message" else label
+                if (part !in parts) parts += part
+                current = unwrapped.cause?.takeIf { it !== unwrapped }
+                depth++
+            }
+            return parts.joinToString(" caused by ").ifBlank { "unknown error" }
+        }
+
         private const val EXTENSION_CALL_TIMEOUT_MS = 20_000L
         private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
         private const val MAX_TOTAL_NATIVE_BYTES = 100L * 1024L * 1024L
@@ -1219,7 +1342,10 @@ class ExtensionManager(
         const val DISPLAY_NAME = "Stereo"
         const val DEFAULT_SOURCE_ID = "saavn_music"
         const val YOUTUBE_SOURCE_ID = "youtube_music"
-        const val SPOTIFY_SOURCE_ID = "spotify"
+        /** Maintained Spotify Connect extension id (see [SpotifySourceIds]). */
+        const val SPOTIFY_SOURCE_ID = SpotifySourceIds.PRIMARY_ID
+        const val LEGACY_SPOTIFY_SOURCE_ID = SpotifySourceIds.LEGACY_ID
+        private const val CURRENT_USER_TIMEOUT_MS = 5_000L
         const val SOURCE_RELEASE_BASE = StereoSources.RELEASE_DOWNLOAD_BASE
         const val SPOTIFY_SOURCE_URL = StereoSources.SPOTIFY_SOURCE_URL
         private const val MAX_PACKAGE_BYTES = 50L * 1024L * 1024L

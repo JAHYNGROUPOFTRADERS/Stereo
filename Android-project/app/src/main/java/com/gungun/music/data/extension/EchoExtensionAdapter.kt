@@ -111,7 +111,10 @@ class EchoExtensionAdapter(
     }
 
     fun getWebViewLoginRequest(): WebViewRequest<List<User>>? {
-        return (client as? LoginClient.WebView)?.webViewRequest
+        val loginClient = client as? LoginClient.WebView ?: return null
+        LoginGuard.missingConfigMessage(id, credentialStore?.getString(LoginGuard.CLIENT_ID_KEY))
+            ?.let { throw IllegalStateException(it) }
+        return loginClient.webViewRequest
     }
 
     /** Settings this source declares (e.g. Spotify Client ID), with current values. */
@@ -178,24 +181,27 @@ class EchoExtensionAdapter(
         return out
     }
 
-    suspend fun updateSetting(item: ExtensionSettingItem) {
-        val store = credentialStore ?: return
-        when (item.kind) {
+    /** Returns false when the value could not be persisted (e.g. Keystore failure). */
+    suspend fun updateSetting(item: ExtensionSettingItem): Boolean {
+        val store = credentialStore ?: return false
+        val saved = when (item.kind) {
             ExtensionSettingKind.TEXT -> store.putString(item.key, item.textValue.trim())
             ExtensionSettingKind.SWITCH -> store.putBoolean(item.key, item.boolValue)
             ExtensionSettingKind.SLIDER -> store.putInt(item.key, item.intValue)
             ExtensionSettingKind.LIST -> item.selectedIndices.firstOrNull()
                 ?.let { idx -> item.entryValues.getOrNull(idx)?.let { store.putString(item.key, it) } }
+                ?: false
             ExtensionSettingKind.MULTIPLE_CHOICE -> store.putStringSet(
                 item.key,
                 item.selectedIndices.mapNotNull { item.entryValues.getOrNull(it) }.toSet()
             )
-            else -> return
+            else -> return true
         }
         resolvedStreamCache.clear()
         (client as? SettingsChangeListenerClient)?.let { listener ->
             runCatching { listener.onSettingsChanged(SecureEchoSettings(store), item.key) }
         }
+        return saved
     }
 
     suspend fun clickSetting(key: String) {
@@ -208,7 +214,9 @@ class EchoExtensionAdapter(
             }
             return null
         }
-        find(declared)?.onClick?.invoke()
+        val action = find(declared)
+            ?: throw IllegalStateException("This action is not available for $displayName.")
+        action.onClick.invoke()
     }
 
     suspend fun setLoginUser(user: User?) {
@@ -226,13 +234,11 @@ class EchoExtensionAdapter(
 
     private fun clearScopedCookies() {
         runCatching {
-            val initialUrl = (client as? LoginClient.WebView)?.webViewRequest?.initialUrl?.url ?: return
-            val host = android.net.Uri.parse(initialUrl).host?.lowercase()?.takeIf { it.isNotBlank() }
-            // Some sources (for example Spotify) start login on a data: page, so host is null.
-            // Fall back to the extension id to find the origins to clear.
-            val key = "${host.orEmpty()} ${id.lowercase()}"
+            // Do NOT read webViewRequest here: for Spotify it throws when no
+            // Client ID is set and regenerates PKCE state on every access.
+            // Derive the origins to clear from the extension id only.
+            val key = id.lowercase()
             val origins = buildSet {
-                host?.let { add("https://$it") }
                 when {
                     key.contains("youtube") -> {
                         add("https://music.youtube.com")
@@ -319,6 +325,8 @@ class EchoExtensionAdapter(
 
     companion object {
         private const val KEY_SAVED_USER = "__gungun_saved_user__"
+        // Spotify Connect extension setting: start device playback on load.
+        private const val KEY_START_ON_LOAD = "start_on_load"
     }
 
     override suspend fun getTrending(limit: Int): List<Track> {
@@ -384,8 +392,42 @@ class EchoExtensionAdapter(
             throw IllegalStateException("$displayName returned no playable audio streams for \"${track.title}\".")
         }
 
+        // Order streamables so audible audio is tried before a silent
+        // Spotify Connect stream. Loading the Connect streamable can start
+        // playback on a Connect device, so it is only loaded first when the
+        // user enabled the extension's start-on-load option; otherwise the
+        // HTTPS preview (when offered) plays inside Stereo with sound.
+        val connectStartEnabled = SpotifySourceIds.isSpotifyId(id) &&
+            credentialStore?.getBoolean(KEY_START_ON_LOAD) == true
+        val orderedIds = StreamSelectionLogic.orderCandidates(
+            serverStreamables.map {
+                StreamSelectionLogic.Candidate(it.id, it.title, it.quality)
+            },
+            connectStartEnabled = connectStartEnabled
+        ).map { it.id }
+        val orderedStreamables = orderedIds.mapNotNull { candidateId ->
+            serverStreamables.firstOrNull { it.id == candidateId }
+        }.ifEmpty { serverStreamables }
+
         var lastError: Throwable? = null
-        for ((idx, streamable) in serverStreamables.withIndex()) {
+        // A Raw source is only a fallback: keep looking for a playable HTTPS
+        // source in later streamables before settling for Raw (which for
+        // Spotify Connect is silent in Stereo).
+        var rawFallback: ResolvedStream? = null
+        var sawConnectOnly = false
+        for ((idx, streamable) in orderedStreamables.withIndex()) {
+            val candidate = StreamSelectionLogic.Candidate(
+                streamable.id, streamable.title, streamable.quality
+            )
+            val isConnect = StreamSelectionLogic.isConnectCandidate(candidate)
+            if (isConnect && !connectStartEnabled && SpotifySourceIds.isSpotifyId(id)) {
+                // The Connect stream is silent inside Stereo and start-on-load
+                // is off, so loading/playing it can only produce silence
+                // (even when a preview attempt already failed). Skip it and
+                // explain instead of pretending the track is playing.
+                sawConnectOnly = true
+                continue
+            }
             val t1 = SystemClock.elapsedRealtime()
             try {
                 val media = withTimeout(25_000L) {
@@ -403,30 +445,6 @@ class EchoExtensionAdapter(
                                 .thenByDescending { it.quality }
                         )
                         .firstOrNull()
-                    if (bestHttp == null) {
-                        val raw = media.sources
-                            .filterIsInstance<Streamable.Source.Raw>()
-                            .filter { !it.isVideo && !it.isLive && it.streamProvider != null }
-                            .maxByOrNull { it.quality }
-                        if (raw != null) {
-                            val provider = raw.streamProvider!!
-                            val resolved = ResolvedStream(
-                                url = "stereo-raw://$id/${java.util.UUID.randomUUID()}",
-                                rawProvider = object : RawStreamProvider {
-                                    override suspend fun provide(
-                                        position: Long,
-                                        length: Long
-                                    ): Pair<java.io.InputStream, Long> =
-                                        provider.provide(position, length)
-                                }
-                            )
-                            resolvedStreamCache[track.id] = CachedStream(
-                                stream = resolved,
-                                expiresAtMs = System.currentTimeMillis() + 30L * 60L * 1000L
-                            )
-                            return resolved
-                        }
-                    }
                     if (bestHttp != null) {
                         val resolved = ResolvedStream(
                             url = bestHttp.request.url,
@@ -442,12 +460,43 @@ class EchoExtensionAdapter(
                         )
                         return resolved
                     }
+                    val raw = media.sources
+                        .filterIsInstance<Streamable.Source.Raw>()
+                        .filter { !it.isVideo && !it.isLive && it.streamProvider != null }
+                        .maxByOrNull { it.quality }
+                    if (raw != null && rawFallback == null) {
+                        val provider = raw.streamProvider!!
+                        rawFallback = ResolvedStream(
+                            url = "stereo-raw://$id/${java.util.UUID.randomUUID()}",
+                            rawProvider = object : RawStreamProvider {
+                                override suspend fun provide(
+                                    position: Long,
+                                    length: Long
+                                ): Pair<java.io.InputStream, Long> =
+                                    provider.provide(position, length)
+                            }
+                        )
+                        // Connect Raw with start-on-load on is the user's
+                        // explicit choice: use it now, do not load previews.
+                        if (isConnect && connectStartEnabled) return rawFallback
+                    }
                 }
                 Log.d("StereoPerf", "[$id] loadStreamableMedia #$idx returned no HTTP audio (${SystemClock.elapsedRealtime() - t1} ms)")
             } catch (t: Throwable) {
                 lastError = t
                 Log.w("StereoPerf", "[$id] loadStreamableMedia #$idx failed after ${SystemClock.elapsedRealtime() - t1} ms (${t.javaClass.simpleName})")
             }
+        }
+        // Raw fallback is intentionally not cached: providers can be
+        // stateful (Connect) and a cached silent stream poisoned retries.
+        rawFallback?.let { return it }
+        if (sawConnectOnly) {
+            throw IllegalStateException(
+                "No playable preview was available, and Spotify Connect needs an active " +
+                    "Spotify device. Open Spotify and play " +
+                    "anything once, enable \"Start Connect playback on track load\" in this " +
+                    "source's Settings, or switch Playback mode to Preview."
+            )
         }
         throw IllegalStateException(
             lastError?.message ?: "$displayName returned no HTTP audio URL for \"${track.title}\".",

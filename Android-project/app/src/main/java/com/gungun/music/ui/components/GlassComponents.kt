@@ -633,7 +633,7 @@ fun SectionHeader(
                     .background(palette.accent.copy(alpha = 0.10f))
                     .border(1.dp, palette.accent.copy(alpha = 0.22f), RoundedCornerShape(GungunRadii.pill))
                     .clickable(onClick = onActionClick)
-                    .padding(horizontal = GungunSpacing.sm, vertical = 4.dp)
+                    .padding(horizontal = GungunSpacing.sm, vertical = 10.dp)
             )
         }
     }
@@ -667,7 +667,7 @@ fun SongListItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = GungunSpacing.xs, vertical = 3.dp)
+            .padding(horizontal = GungunSpacing.md, vertical = 3.dp)
             .clip(shape)
             .background(bgBrush)
             .border(
@@ -731,7 +731,7 @@ fun SongListItem(
         )
         IconButton(
             onClick = onFavoriteClick,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(GungunSpacing.minTouch)
         ) {
             Icon(
                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -743,7 +743,7 @@ fun SongListItem(
         if (onAddToQueueClick != null) {
             IconButton(
                 onClick = onAddToQueueClick,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(GungunSpacing.minTouch)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -756,7 +756,7 @@ fun SongListItem(
         if (onDownloadClick != null && track.isOnline) {
             IconButton(
                 onClick = onDownloadClick,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(GungunSpacing.minTouch)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
@@ -769,7 +769,7 @@ fun SongListItem(
         if (onMoreClick != null) {
             IconButton(
                 onClick = onMoreClick,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(GungunSpacing.minTouch)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,

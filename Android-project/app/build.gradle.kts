@@ -15,8 +15,8 @@ android {
         applicationId = "com.gungun.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "2.8.0"
+        versionCode = 23
+        versionName = "2.8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -132,6 +132,9 @@ dependencies {
 
     // Echo common extension API (lets Stereo load Echo-style .eapk extensions)
     implementation(libs.echo.common)
+    // Extension host API: extensions link against these by name at runtime.
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
 
     // DataStore
     implementation(libs.androidx.datastore.preferences)
