@@ -29,7 +29,7 @@ during release testing — a real app screen, no mockup. (The emulator's
 guest system ANR dialog blocked clean captures of later screens in that
 run; the app process stayed alive with no crashes in logcat.)
 
-<img src="docs/screenshots/01-onboarding.png" alt="Stereo onboarding, liquid-glass UI" width="320" />
+<img src="docs/screenshots/01-onboarding.svg" alt="Stereo onboarding, liquid-glass UI" width="320" />
 
 ---
 
