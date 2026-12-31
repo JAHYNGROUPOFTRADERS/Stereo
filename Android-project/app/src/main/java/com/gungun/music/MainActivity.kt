@@ -508,8 +508,29 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             playback.currentTrack?.let(viewModel::downloadTrack)
                         },
                         onSetSleepTimer = viewModel::setSleepTimer,
-                        onSetPlaybackSpeed = viewModel::setPlaybackSpeed
+                        onSetPlaybackSpeed = viewModel::setPlaybackSpeed,
+                        lyrics = onlineState.lyrics,
+                        lyricsLoading = onlineState.lyricsLoading,
+                        lyricsError = onlineState.lyricsError,
+                        chapters = onlineState.chapters,
+                        onLoadLyrics = viewModel::loadLyricsForCurrentTrack,
+                        onStartRadio = viewModel::startRadioFromCurrentTrack,
+                        onShare = viewModel::shareCurrentTrack
                     )
+                }
+
+
+                val shareContext = LocalContext.current
+                LaunchedEffect(onlineState.shareText) {
+                    val text = onlineState.shareText ?: return@LaunchedEffect
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    shareContext.startActivity(
+                        Intent.createChooser(sendIntent, "Share track")
+                    )
+                    viewModel.consumeShareText()
                 }
 
                 // Automatic sign-in dialog (opened from a Spotify link or library prompt).

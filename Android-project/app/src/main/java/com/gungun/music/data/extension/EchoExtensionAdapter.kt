@@ -11,6 +11,9 @@ import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.SourceShelf
 import com.gungun.music.domain.model.SourceType
 import com.gungun.music.domain.model.Track
+import com.gungun.music.domain.model.LyricLine
+import com.gungun.music.domain.model.TrackChapterInfo
+import com.gungun.music.domain.model.TrackLyrics
 import com.gungun.music.extension.GungunMusicExtension
 import dev.brahmkshatriya.echo.common.clients.AlbumClient
 import dev.brahmkshatriya.echo.common.clients.ArtistClient
@@ -21,6 +24,16 @@ import dev.brahmkshatriya.echo.common.clients.LoginClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistClient
 import dev.brahmkshatriya.echo.common.clients.SearchFeedClient
 import dev.brahmkshatriya.echo.common.clients.TrackClient
+import dev.brahmkshatriya.echo.common.clients.LikeClient
+import dev.brahmkshatriya.echo.common.clients.LyricsClient
+import dev.brahmkshatriya.echo.common.clients.QuickSearchClient
+import dev.brahmkshatriya.echo.common.clients.RadioClient
+import dev.brahmkshatriya.echo.common.clients.SaveClient
+import dev.brahmkshatriya.echo.common.clients.ShareClient
+import dev.brahmkshatriya.echo.common.clients.TrackChapterClient
+import dev.brahmkshatriya.echo.common.models.EchoMediaItem
+import dev.brahmkshatriya.echo.common.models.Lyrics
+import dev.brahmkshatriya.echo.common.models.QuickSearchItem
 import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.common.helpers.WebViewRequest
 import dev.brahmkshatriya.echo.common.models.Album
@@ -963,6 +976,128 @@ class EchoExtensionAdapter(
             isAvailable = true,
             isStreamable = true
         )
+    }
+
+
+    // ---- Echo clients added in 2.9 (Lyrics/Radio/QuickSearch/Like/Save/Share/Chapters) ----
+
+    val supportsLyrics: Boolean get() = client is LyricsClient
+    val supportsRadio: Boolean get() = client is RadioClient
+    val supportsQuickSearch: Boolean get() = client is QuickSearchClient
+    val supportsLike: Boolean get() = client is LikeClient
+    val supportsSave: Boolean get() = client is SaveClient
+    val supportsShare: Boolean get() = client is ShareClient
+    val supportsChapters: Boolean get() = client is TrackChapterClient
+
+    private fun echoItemFor(track: Track): EchoMediaItem =
+        echoTrackCache[track.externalId ?: track.id]
+            ?: echoTrackCache[track.id]
+            ?: EchoTrack(id = track.externalId ?: track.id, title = track.title)
+
+    /** Lyrics via this extension's Echo LyricsClient; null when unsupported/none found. */
+    suspend fun loadLyrics(track: Track): TrackLyrics? {
+        ensureInitialized()
+        val lyricsClient = client as? LyricsClient ?: return null
+        val echoTrack = echoItemFor(track) as? EchoTrack ?: return null
+        val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
+        val feed = lyricsClient.searchTrackLyrics(query, echoTrack)
+        val candidates = loadAllPages(feed, feed.notSortTabs.firstOrNull(), maxPages = 1)
+        val first = candidates.firstOrNull() ?: return null
+        val loaded = runCatching { lyricsClient.loadLyrics(first) }.getOrDefault(first)
+        return loaded.toTrackLyrics()
+    }
+
+    private fun Lyrics.toTrackLyrics(): TrackLyrics {
+        val lines = when (val lyric = lyrics) {
+            is Lyrics.Timed -> lyric.list.map { LyricLine(it.text, it.startTime, it.endTime) }
+            is Lyrics.WordByWord -> lyric.list.flatten()
+                .map { LyricLine(it.text, it.startTime, it.endTime) }
+            else -> emptyList()
+        }
+        val plain = when (val lyric = lyrics) {
+            is Lyrics.Simple -> lyric.text
+            else -> lines.joinToString("\n") { it.text }
+        }
+        return TrackLyrics(
+            title = title,
+            subtitle = subtitle,
+            plainText = plain,
+            lines = lines,
+            sourceExtensionId = id
+        )
+    }
+
+    /** Radio/related tracks via Echo RadioClient; empty when unsupported. */
+    suspend fun loadRadioTracks(track: Track, limit: Int = 30): List<Track> {
+        ensureInitialized()
+        val radioClient = client as? RadioClient ?: return emptyList()
+        val item = echoItemFor(track)
+        val radio = radioClient.radio(item, item)
+        val loaded = runCatching { radioClient.loadRadio(radio) }.getOrDefault(radio)
+        val feed = radioClient.loadTracks(loaded)
+        val echoTracks = loadAllPages(feed, feed.notSortTabs.firstOrNull(), maxPages = 2)
+            .take(limit)
+        return echoTracks.map {
+            echoTrackCache[it.id] = it
+            toGungunTrack(it)
+        }
+    }
+
+    /** Quick-search suggestions via Echo QuickSearchClient. */
+    suspend fun quickSearch(query: String): List<String> {
+        ensureInitialized()
+        val quickClient = client as? QuickSearchClient ?: return emptyList()
+        if (query.isBlank()) return emptyList()
+        return quickClient.quickSearch(query).mapNotNull { item ->
+            when (item) {
+                is QuickSearchItem.Query -> item.query
+                is QuickSearchItem.Media -> item.media.title
+                else -> item.title
+            }
+        }.filter { it.isNotBlank() }.distinct()
+    }
+
+    suspend fun likeTrack(track: Track, liked: Boolean) {
+        ensureInitialized()
+        val likeClient = client as? LikeClient
+            ?: throw IllegalStateException("$displayName does not support liking tracks.")
+        likeClient.likeItem(echoItemFor(track), liked)
+    }
+
+    suspend fun isTrackLiked(track: Track): Boolean? {
+        ensureInitialized()
+        val likeClient = client as? LikeClient ?: return null
+        return likeClient.isItemLiked(echoItemFor(track))
+    }
+
+    suspend fun saveTrack(track: Track, saved: Boolean) {
+        ensureInitialized()
+        val saveClient = client as? SaveClient
+            ?: throw IllegalStateException("$displayName does not support saving to library.")
+        saveClient.saveToLibrary(echoItemFor(track), saved)
+    }
+
+    suspend fun isTrackSaved(track: Track): Boolean? {
+        ensureInitialized()
+        val saveClient = client as? SaveClient ?: return null
+        return saveClient.isItemSaved(echoItemFor(track))
+    }
+
+    /** Share text/link from Echo ShareClient; null when unsupported. */
+    suspend fun shareText(track: Track): String? {
+        ensureInitialized()
+        val shareClient = client as? ShareClient ?: return null
+        return shareClient.onShare(echoItemFor(track)).takeIf { it.isNotBlank() }
+    }
+
+    /** Chapter markers via Echo TrackChapterClient. */
+    suspend fun loadChapters(track: Track): List<TrackChapterInfo> {
+        ensureInitialized()
+        val chapterClient = client as? TrackChapterClient ?: return emptyList()
+        val echoTrack = echoItemFor(track) as? EchoTrack ?: return emptyList()
+        return chapterClient.getChapters(echoTrack)
+            .map { TrackChapterInfo(it.name, it.startTime, it.endTime) }
+            .sortedBy { it.startTimeMs }
     }
 
     internal class SecureEchoSettings(

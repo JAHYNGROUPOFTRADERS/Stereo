@@ -27,6 +27,8 @@ import com.gungun.music.domain.model.SourceShelf
 import com.gungun.music.domain.model.SourceType
 import com.gungun.music.domain.model.StreamingResolver
 import com.gungun.music.domain.model.Track
+import com.gungun.music.domain.model.TrackChapterInfo
+import com.gungun.music.domain.model.TrackLyrics
 import com.gungun.music.extension.GungunMusicExtension
 import dalvik.system.DexClassLoader
 import dev.brahmkshatriya.echo.common.clients.DownloadClient
@@ -938,6 +940,134 @@ class ExtensionManager(
                 }
             )
         }
+
+
+    // ---- Echo 2.9 client wrappers: lyrics/radio/quick-search/like/save/share/chapters ----
+
+    private fun adapterFor(track: Track): EchoExtensionAdapter? {
+        val extId = track.extensionId ?: return null
+        return loaded[extId] as? EchoExtensionAdapter
+    }
+
+    private fun extensionError(action: String, track: Track, t: Throwable): OnlineResult.Error =
+        OnlineResult.Error(
+            message = "$action failed for '${track.title}': " +
+                (t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName),
+            kind = classifyError(t),
+            cause = t
+        )
+
+    suspend fun loadLyrics(track: Track): OnlineResult<TrackLyrics> {
+        val adapter = adapterFor(track)
+            ?: return OnlineResult.Error(
+                "Lyrics need an online source. This track has no extension attached.",
+                OnlineErrorKind.UNAVAILABLE
+            )
+        if (!adapter.supportsLyrics) {
+            return OnlineResult.Error(
+                "${adapter.displayName} does not provide lyrics. Install a lyrics extension (.eapk) to use this.",
+                OnlineErrorKind.UNAVAILABLE
+            )
+        }
+        return try {
+            val lyrics = withContext(Dispatchers.IO) { adapter.loadLyrics(track) }
+            if (lyrics == null || lyrics.plainText.isBlank()) {
+                OnlineResult.Error(
+                    "${adapter.displayName} found no lyrics for '${track.title}'.",
+                    OnlineErrorKind.NOT_FOUND
+                )
+            } else OnlineResult.Success(lyrics)
+        } catch (t: Throwable) {
+            extensionError("Lyrics", track, t)
+        }
+    }
+
+    suspend fun loadRadioTracks(track: Track, limit: Int = 30): OnlineResult<List<Track>> {
+        val adapter = adapterFor(track)
+            ?: return OnlineResult.Error(
+                "Radio needs an online source. This track has no extension attached.",
+                OnlineErrorKind.UNAVAILABLE
+            )
+        if (!adapter.supportsRadio) {
+            return OnlineResult.Error(
+                "${adapter.displayName} does not support radio/related tracks.",
+                OnlineErrorKind.UNAVAILABLE
+            )
+        }
+        return try {
+            val tracks = withContext(Dispatchers.IO) { adapter.loadRadioTracks(track, limit) }
+                .map { wrapTrack(adapter.id, it) }
+            if (tracks.isEmpty()) {
+                OnlineResult.Error(
+                    "${adapter.displayName} returned no radio tracks for '${track.title}'.",
+                    OnlineErrorKind.NOT_FOUND
+                )
+            } else OnlineResult.Success(tracks)
+        } catch (t: Throwable) {
+            extensionError("Radio", track, t)
+        }
+    }
+
+    suspend fun quickSearch(query: String, sourceId: String? = null): List<String> {
+        val adapters = activeExtensions(sourceId).filterIsInstance<EchoExtensionAdapter>()
+            .filter { it.supportsQuickSearch }
+        for (adapter in adapters) {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { adapter.quickSearch(query) }
+            }.getOrDefault(emptyList())
+            if (result.isNotEmpty()) return result
+        }
+        return emptyList()
+    }
+
+    suspend fun likeTrack(track: Track, liked: Boolean): OnlineResult<Unit> {
+        val adapter = adapterFor(track)
+            ?: return OnlineResult.Error("No extension attached to this track.", OnlineErrorKind.UNAVAILABLE)
+        return try {
+            withContext(Dispatchers.IO) { adapter.likeTrack(track, liked) }
+            OnlineResult.Success(Unit)
+        } catch (t: Throwable) {
+            extensionError(if (liked) "Like" else "Unlike", track, t)
+        }
+    }
+
+    suspend fun saveTrack(track: Track, saved: Boolean): OnlineResult<Unit> {
+        val adapter = adapterFor(track)
+            ?: return OnlineResult.Error("No extension attached to this track.", OnlineErrorKind.UNAVAILABLE)
+        return try {
+            withContext(Dispatchers.IO) { adapter.saveTrack(track, saved) }
+            OnlineResult.Success(Unit)
+        } catch (t: Throwable) {
+            extensionError(if (saved) "Save" else "Remove from library", track, t)
+        }
+    }
+
+    suspend fun shareText(track: Track): OnlineResult<String> {
+        val adapter = adapterFor(track)
+            ?: return OnlineResult.Error("No extension attached to this track.", OnlineErrorKind.UNAVAILABLE)
+        return try {
+            val text = withContext(Dispatchers.IO) { adapter.shareText(track) }
+            if (text.isNullOrBlank()) {
+                OnlineResult.Error(
+                    "${adapter.displayName} did not provide a share link for '${track.title}'.",
+                    OnlineErrorKind.UNAVAILABLE
+                )
+            } else OnlineResult.Success(text)
+        } catch (t: Throwable) {
+            extensionError("Share", track, t)
+        }
+    }
+
+    suspend fun loadChapters(track: Track): OnlineResult<List<TrackChapterInfo>> {
+        val adapter = adapterFor(track)
+            ?: return OnlineResult.Error("No extension attached to this track.", OnlineErrorKind.UNAVAILABLE)
+        return try {
+            val chapters = withContext(Dispatchers.IO) { adapter.loadChapters(track) }
+            OnlineResult.Success(chapters)
+        } catch (t: Throwable) {
+            extensionError("Chapters", track, t)
+        }
+    }
 
     private fun classifyError(t: Throwable?): OnlineErrorKind {
         if (t == null) return OnlineErrorKind.UNAVAILABLE

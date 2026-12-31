@@ -103,8 +103,10 @@ fun GungunMiniPlayer(
             )
         )
     }
+    // Music OS-inspired frosted edge: accent-tinted top highlight fading to glass.
     val borderBrush = Brush.linearGradient(
         listOf(
+            palette.accent.copy(alpha = 0.55f),
             palette.glassBorderStrong,
             palette.glassBorder.copy(alpha = palette.glassBorder.alpha * 0.3f),
             palette.glassBorder.copy(alpha = palette.glassBorder.alpha * 0.7f)

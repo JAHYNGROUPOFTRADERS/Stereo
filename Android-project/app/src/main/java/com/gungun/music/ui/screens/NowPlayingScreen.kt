@@ -44,6 +44,12 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -71,6 +77,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gungun.music.domain.model.PlaybackState
+import com.gungun.music.domain.model.TrackChapterInfo
+import com.gungun.music.domain.model.TrackLyrics
 import com.gungun.music.domain.model.RepeatMode
 import com.gungun.music.ui.components.AlbumArtwork
 import com.gungun.music.ui.components.GlassCard
@@ -101,7 +109,14 @@ fun NowPlayingScreen(
     downloadAvailable: Boolean,
     onDownloadCurrent: () -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
-    onSetPlaybackSpeed: (Float) -> Unit
+    onSetPlaybackSpeed: (Float) -> Unit,
+    lyrics: TrackLyrics? = null,
+    lyricsLoading: Boolean = false,
+    lyricsError: String? = null,
+    chapters: List<TrackChapterInfo> = emptyList(),
+    onLoadLyrics: () -> Unit = {},
+    onStartRadio: () -> Unit = {},
+    onShare: () -> Unit = {}
 ) {
     val palette = GungunTheme.palette
     val reducedMotion = GungunTheme.reducedMotion
@@ -110,6 +125,7 @@ fun NowPlayingScreen(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var showTimerMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
 
     val duration = playback.durationMs.coerceAtLeast(1L)
     val currentFraction = if (isDragging) {
@@ -520,6 +536,114 @@ fun NowPlayingScreen(
                         label = "Queue",
                         onClick = onOpenQueue
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(GungunSpacing.sm))
+
+            // Echo extension dock: Lyrics / Radio / Share (Music OS-inspired glass row)
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(GungunRadii.xl),
+                elevated = true,
+                contentPadding = PaddingValues(horizontal = GungunSpacing.xs, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DockActionItem(
+                        icon = Icons.Rounded.Lyrics,
+                        label = "Lyrics",
+                        active = showLyrics,
+                        onClick = {
+                            showLyrics = !showLyrics
+                            if (showLyrics) onLoadLyrics()
+                        }
+                    )
+                    DockActionItem(
+                        icon = Icons.Rounded.Radio,
+                        label = "Radio",
+                        onClick = onStartRadio
+                    )
+                    DockActionItem(
+                        icon = Icons.Rounded.Share,
+                        label = "Share",
+                        onClick = onShare
+                    )
+                }
+            }
+
+            if (showLyrics) {
+                Spacer(modifier = Modifier.height(GungunSpacing.sm))
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(GungunRadii.xl),
+                    elevated = true,
+                    contentPadding = PaddingValues(GungunSpacing.md)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        when {
+                            lyricsLoading -> Text(
+                                "Loading lyrics from source...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.secondaryText
+                            )
+                            lyricsError != null -> Text(
+                                lyricsError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.secondaryText
+                            )
+                            lyrics != null -> {
+                                if (lyrics.lines.isNotEmpty()) {
+                                    lyrics.lines.forEach { line ->
+                                        val active = playback.positionMs >= line.startTimeMs &&
+                                            (line.endTimeMs <= line.startTimeMs ||
+                                                playback.positionMs < line.endTimeMs)
+                                        Text(
+                                            line.text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (active) palette.accent else palette.primaryText
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        lyrics.plainText,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = palette.primaryText
+                                    )
+                                }
+                            }
+                            else -> Text(
+                                "No lyrics loaded yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.secondaryText
+                            )
+                        }
+                        if (chapters.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(GungunSpacing.sm))
+                            Text(
+                                "Chapters",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.primaryText
+                            )
+                            chapters.forEach { chapter ->
+                                Text(
+                                    "${formatDurationMs(chapter.startTimeMs)}  ${chapter.name}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.secondaryText,
+                                    modifier = Modifier.clickable { onSeek(chapter.startTimeMs) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(GungunSpacing.xs))
