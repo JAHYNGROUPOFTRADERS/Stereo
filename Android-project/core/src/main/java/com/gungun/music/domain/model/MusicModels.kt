@@ -141,6 +141,25 @@ data class SourceShelf(
     val collections: List<SourceCollection> = emptyList()
 )
 
+/** One timed lyric line from an Echo lyrics extension. */
+data class LyricLine(val text: String, val startTimeMs: Long, val endTimeMs: Long)
+
+/** Lyrics resolved through an extension's Echo LyricsClient. */
+data class TrackLyrics(
+    val title: String,
+    val subtitle: String? = null,
+    val plainText: String,
+    val lines: List<LyricLine> = emptyList(),
+    val sourceExtensionId: String? = null
+)
+
+/** One chapter marker from an Echo TrackChapterClient. */
+data class TrackChapterInfo(
+    val name: String,
+    val startTimeMs: Long,
+    val endTimeMs: Long? = null
+)
+
 interface StreamingResolver {
     suspend fun resolveStreamUrl(track: Track): OnlineResult<String>
     suspend fun resolveStream(track: Track): OnlineResult<ResolvedStream> =

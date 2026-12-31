@@ -130,6 +130,28 @@ fun SearchScreen(
             modifier = Modifier.weight(1f),
             contentPadding = contentPadding
         ) {
+            if (query.isNotBlank() && onlineState.quickSearchSuggestions.isNotEmpty()) {
+                item {
+                    SectionHeader(title = "Suggestions")
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = GungunSpacing.md, vertical = GungunSpacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(GungunSpacing.xs)
+                    ) {
+                        items(onlineState.quickSearchSuggestions) { suggestion ->
+                            GlassCard(
+                                shape = RoundedCornerShape(GungunRadii.pill),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                onClick = {
+                                    query = suggestion
+                                    onOnlineSearchQueryChange(suggestion)
+                                }
+                            ) {
+                                Text(suggestion, style = MaterialTheme.typography.labelMedium, color = palette.primaryText)
+                            }
+                        }
+                    }
+                }
+            }
             if (query.isBlank()) {
                 if (recentSearches.isNotEmpty()) {
                     item {

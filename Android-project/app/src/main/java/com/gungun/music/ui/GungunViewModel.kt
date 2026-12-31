@@ -25,6 +25,8 @@ import com.gungun.music.domain.model.PlaybackState
 import com.gungun.music.domain.model.PlaylistInfo
 import com.gungun.music.domain.model.ShuffleMode
 import com.gungun.music.domain.model.Track
+import com.gungun.music.domain.model.TrackChapterInfo
+import com.gungun.music.domain.model.TrackLyrics
 import com.gungun.music.domain.shuffle.ShuffleConfig
 import com.gungun.music.ui.theme.GungunAccentPreset
 import com.gungun.music.ui.theme.GungunGlassStyle
@@ -63,7 +65,14 @@ data class OnlineUiState(
     val settingsSourceId: String? = null,
     val extensionSettings: List<ExtensionSettingItem> = emptyList(),
     val extensionSettingsLoading: Boolean = false,
-    val extensionSettingsMessage: String? = null
+    val extensionSettingsMessage: String? = null,
+    val lyrics: TrackLyrics? = null,
+    val lyricsLoading: Boolean = false,
+    val lyricsError: String? = null,
+    val lyricsTrackId: String? = null,
+    val chapters: List<TrackChapterInfo> = emptyList(),
+    val quickSearchSuggestions: List<String> = emptyList(),
+    val shareText: String? = null
 )
 
 data class SourceLoginRequest(
@@ -374,6 +383,7 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onOnlineSearchQueryChange(query: String) {
         _onlineState.update { it.copy(searchQuery = query, searchError = null) }
+        refreshQuickSearch(query.trim())
         onlineSearchJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -1018,6 +1028,101 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
     val backupMessage: StateFlow<String?> = _backupMessage.asStateFlow()
 
     /** Writes playlists/favorites/settings backup (no credentials) to a user-picked file. */
+
+    // ---- Echo 2.9: lyrics / radio / quick-search / like / save / share / chapters ----
+
+    fun loadLyricsForCurrentTrack() {
+        val track = playbackState.value.currentTrack ?: return
+        if (_onlineState.value.lyricsTrackId == track.id &&
+            (_onlineState.value.lyrics != null || _onlineState.value.lyricsLoading)
+        ) return
+        _onlineState.update {
+            it.copy(lyricsLoading = true, lyricsError = null, lyricsTrackId = track.id, lyrics = null)
+        }
+        viewModelScope.launch {
+            when (val result = extensionManager.loadLyrics(track)) {
+                is OnlineResult.Success -> _onlineState.update {
+                    it.copy(lyricsLoading = false, lyrics = result.data)
+                }
+                is OnlineResult.Error -> _onlineState.update {
+                    it.copy(lyricsLoading = false, lyricsError = result.message)
+                }
+            }
+            val chapters = (extensionManager.loadChapters(track) as? OnlineResult.Success)?.data
+                ?: emptyList()
+            _onlineState.update { it.copy(chapters = chapters) }
+        }
+    }
+
+    fun startRadioFromCurrentTrack() {
+        val track = playbackState.value.currentTrack ?: return
+        _onlineState.update { it.copy(message = "Loading radio from ${track.title}...") }
+        viewModelScope.launch {
+            when (val result = extensionManager.loadRadioTracks(track)) {
+                is OnlineResult.Success -> {
+                    playTracks(listOf(track) + result.data, startIndex = 0)
+                    _onlineState.update {
+                        it.copy(message = "Radio started: ${result.data.size} related tracks queued.")
+                    }
+                }
+                is OnlineResult.Error -> _onlineState.update { it.copy(message = result.message) }
+            }
+        }
+    }
+
+    fun refreshQuickSearch(query: String) {
+        if (query.isBlank()) {
+            _onlineState.update { it.copy(quickSearchSuggestions = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            val suggestions = extensionManager.quickSearch(
+                query, _onlineState.value.activeSourceId
+            )
+            _onlineState.update { it.copy(quickSearchSuggestions = suggestions) }
+        }
+    }
+
+    fun likeCurrentTrackOnSource(liked: Boolean) {
+        val track = playbackState.value.currentTrack ?: return
+        viewModelScope.launch {
+            when (val result = extensionManager.likeTrack(track, liked)) {
+                is OnlineResult.Success -> _onlineState.update {
+                    it.copy(message = if (liked) "Liked on source." else "Removed like on source.")
+                }
+                is OnlineResult.Error -> _onlineState.update { it.copy(message = result.message) }
+            }
+        }
+    }
+
+    fun saveCurrentTrackOnSource(saved: Boolean) {
+        val track = playbackState.value.currentTrack ?: return
+        viewModelScope.launch {
+            when (val result = extensionManager.saveTrack(track, saved)) {
+                is OnlineResult.Success -> _onlineState.update {
+                    it.copy(message = if (saved) "Saved to source library." else "Removed from source library.")
+                }
+                is OnlineResult.Error -> _onlineState.update { it.copy(message = result.message) }
+            }
+        }
+    }
+
+    fun shareCurrentTrack() {
+        val track = playbackState.value.currentTrack ?: return
+        viewModelScope.launch {
+            when (val result = extensionManager.shareText(track)) {
+                is OnlineResult.Success -> _onlineState.update { it.copy(shareText = result.data) }
+                is OnlineResult.Error -> _onlineState.update {
+                    it.copy(shareText = "${track.title} - ${track.artist}", message = result.message)
+                }
+            }
+        }
+    }
+
+    fun consumeShareText() {
+        _onlineState.update { it.copy(shareText = null) }
+    }
+
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
             runCatching {
