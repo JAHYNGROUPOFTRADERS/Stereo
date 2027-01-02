@@ -5,32 +5,10 @@ import java.net.URLDecoder
 /**
  * Pure, JVM-testable decision logic for extension sign-in and playback.
  *
- * Kept free of Android/Echo types so the 2.8.0 regressions (extension id
- * mismatch, loopback OAuth callback, silent Connect stream, empty Client ID
- * crash) can be covered by unit tests without a device.
+ * Kept free of Android/Echo types so sign-in regressions (loopback OAuth
+ * callback, Google WebView block, silent Connect stream) can be covered by
+ * unit tests without a device.
  */
-
-/** Single source of truth for which installed extension ids are "Spotify". */
-object SpotifySourceIds {
-    /** Id declared by the maintained echo-spotify-connect-extension (.eapk). */
-    const val PRIMARY_ID = "spotify_connect"
-
-    /** Id used by the older Stereo-Sources spotify package; still recognised. */
-    const val LEGACY_ID = "spotify"
-
-    val ALL: Set<String> = setOf(PRIMARY_ID, LEGACY_ID)
-
-    fun isSpotifyId(id: String?): Boolean = id != null && id.lowercase() in ALL
-
-    /**
-     * Picks the installed Spotify extension id, preferring [PRIMARY_ID] when
-     * both packages are installed. Returns null when neither is installed.
-     */
-    fun findInstalledId(installedIds: Collection<String>): String? {
-        val byLower = installedIds.associateBy { it.lowercase() }
-        return byLower[PRIMARY_ID] ?: byLower[LEGACY_ID]
-    }
-}
 
 /** OAuth redirect / WebView sign-in URL decisions. */
 object OAuthCallbackLogic {
@@ -95,38 +73,151 @@ object OAuthCallbackLogic {
      */
     fun shouldSkipCookieGate(url: String): Boolean =
         isLoopbackCallback(url) || parseCallbackParams(url).hasCodeOrError
+}
+
+/**
+ * Google sign-in inside an app WebView.
+ *
+ * Google blocks its sign-in page in embedded WebViews ("This browser or app
+ * may not be secure" / `disallowed_useragent`). YouTube sources sign in
+ * through Google, so Stereo must (a) present a normal Chrome user agent
+ * without WebView markers, and (b) detect Google's block page and offer the
+ * cookie-paste route instead of leaving the user stuck on the error page.
+ */
+object GoogleAuthLogic {
+
+    /** True when [url] is a Google sign-in page. */
+    fun isGoogleAuthUrl(url: String): Boolean {
+        val host = OAuthCallbackLogic.hostOf(url) ?: return false
+        return host == "accounts.google.com" ||
+            host.endsWith(".accounts.google.com") ||
+            host == "accounts.youtube.com" ||
+            host == "myaccount.google.com"
+    }
 
     /**
-     * True when this WebView flow is a Spotify sign-in. Detected from the
-     * initial URL host (accounts.spotify.com) or the dialog title, not only
-     * from the stop-URL regex — the Spotify Connect extension stops on a
-     * 127.0.0.1 callback, so its regex never mentions "spotify".
+     * True when this WebView sign-in flow goes through Google (YouTube /
+     * YouTube Music sources). Detected from the initial URL, the stop-URL
+     * pattern, or the dialog title.
      */
-    fun isSpotifyFlow(initialUrl: String, stopUrlPattern: String, title: String = ""): Boolean {
-        val host = hostOf(initialUrl)
-        if (host != null && (host == "spotify.com" || host.endsWith(".spotify.com"))) return true
-        if (initialUrl.contains("spotify.com", ignoreCase = true)) return true
-        if (stopUrlPattern.contains("spotify", ignoreCase = true)) return true
-        return title.contains("spotify", ignoreCase = true)
+    fun isGoogleFlow(initialUrl: String, stopUrlPattern: String, title: String = ""): Boolean {
+        val host = OAuthCallbackLogic.hostOf(initialUrl)
+        if (host != null && (isGoogleAuthUrl(initialUrl) ||
+                host == "youtube.com" || host.endsWith(".youtube.com"))
+        ) return true
+        val haystack = "$initialUrl $stopUrlPattern $title".lowercase()
+        return "accounts.google" in haystack || "youtube" in haystack
+    }
+
+    /** True when page text is Google's embedded-WebView block page. */
+    fun looksLikeBlockedPage(pageText: String?): Boolean {
+        val text = pageText?.lowercase() ?: return false
+        return "may not be secure" in text ||
+            "disallowed_useragent" in text ||
+            "couldn't sign you in" in text ||
+            "could not sign you in" in text ||
+            "this browser or app" in text
+    }
+
+    /**
+     * Removes WebView markers (`; wv`) from a user agent so sign-in pages see
+     * a normal Chrome browser. Falls back to a current Chrome Mobile UA when
+     * the platform UA is missing or still identifies as a WebView.
+     */
+    fun chromeLikeUserAgent(platformUserAgent: String?): String {
+        val cleaned = platformUserAgent.orEmpty()
+            .replace("; wv)", ")")
+            .replace(" wv)", ")")
+            .trim()
+        return if (cleaned.contains("Chrome/") && !cleaned.contains("; wv")) {
+            cleaned
+        } else {
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+        }
+    }
+}
+
+/**
+ * Manual cookie-paste sign-in fallback.
+ *
+ * When Google blocks WebView sign-in, the user can sign in in a normal
+ * browser and paste the site's cookies into Stereo. Accepts either a raw
+ * `Cookie:` header value (`name=value; name2=value2`) or a Cookie-Editor
+ * style JSON export (`[{"name":"...","value":"..."}, ...]`), and normalises
+ * both to a single cookie header string for the extension's `onStop`.
+ */
+object CookiePasteLogic {
+
+    /** Cookie names that prove a Google/YouTube session is present. */
+    private val AUTH_COOKIE_NAMES = setOf(
+        "SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "APISID",
+        "SID", "__Secure-3PSID", "__Secure-1PSID", "HSID", "SSID",
+        "LOGIN_INFO", "SIDCC", "__Secure-3PSIDCC"
+    )
+
+    /** Normalises pasted cookies to `name=value; ...`, or null if unusable. */
+    fun normalize(raw: String?): String? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val pairs = LinkedHashMap<String, String>()
+        if (text.startsWith("[") || text.startsWith("{")) {
+            // Cookie-Editor JSON export: pull every "name"/"value" pair.
+            val entry = Regex(
+                "\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"value\"\\s*:\\s*\"([^\"]*)\""
+            )
+            val reversed = Regex(
+                "\"value\"\\s*:\\s*\"([^\"]*)\"\\s*,\\s*\"name\"\\s*:\\s*\"([^\"]+)\""
+            )
+            entry.findAll(text).forEach { pairs[it.groupValues[1].trim()] = it.groupValues[2] }
+            if (pairs.isEmpty()) {
+                reversed.findAll(text).forEach { pairs[it.groupValues[2].trim()] = it.groupValues[1] }
+            }
+        } else {
+            // Raw header, optionally with a leading "Cookie:" label or
+            // newline-separated pairs copied from browser dev tools.
+            val body = text.removePrefix("Cookie:").removePrefix("cookie:")
+            body.split(';', '\n').forEach { part ->
+                val trimmed = part.trim().trim(',')
+                val eq = trimmed.indexOf('=')
+                if (eq > 0) {
+                    val name = trimmed.substring(0, eq).trim()
+                    val value = trimmed.substring(eq + 1).trim().trim('"')
+                    if (name.isNotEmpty() && !name.contains(' ') && value.isNotEmpty()) {
+                        pairs[name] = value
+                    }
+                }
+            }
+        }
+        val usable = pairs.filterKeys { it.isNotBlank() }
+        if (usable.isEmpty()) return null
+        return usable.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    /**
+     * True when [cookieHeader] carries the exact `SAPISID` cookie the
+     * YouTube source requires (not only `__Secure-3PAPISID`).
+     */
+    fun hasSapisid(cookieHeader: String?): Boolean {
+        val header = cookieHeader ?: return false
+        return header.split(';').any { part ->
+            part.substringBefore('=').trim() == "SAPISID" &&
+                part.substringAfter('=', "").trim().isNotEmpty()
+        }
+    }
+
+    /** True when [cookieHeader] carries at least one Google auth cookie. */
+    fun hasAuthCookies(cookieHeader: String?): Boolean {
+        val header = cookieHeader ?: return false
+        return header.split(';').any { part ->
+            part.substringBefore('=').trim() in AUTH_COOKIE_NAMES &&
+                part.substringAfter('=', "").trim().isNotEmpty()
+        }
     }
 }
 
 /** Guard so tapping Sign in with missing configuration never crashes. */
 object LoginGuard {
-    const val CLIENT_ID_KEY = "client_id"
-
-    /**
-     * Returns a user-visible explanation when sign-in cannot start yet, or
-     * null when it can. Spotify needs the user's own Client ID in source
-     * settings before the OAuth page can even be built.
-     */
-    fun missingConfigMessage(extensionId: String, clientId: String?): String? {
-        if (!SpotifySourceIds.isSpotifyId(extensionId)) return null
-        if (!clientId.isNullOrBlank()) return null
-        return "Add your Spotify Client ID first: open Settings for this source, " +
-            "paste the Client ID from your Spotify developer app, save, then sign in."
-    }
-
     /** True when [message] from an extension means "configure me first". */
     fun looksLikeMissingConfig(message: String?): Boolean {
         val text = message?.lowercase() ?: return false
@@ -143,32 +234,25 @@ object StreamSelectionLogic {
         val quality: Int
     )
 
-    /** Spotify Connect streamable: silent locally, plays on a Connect device. */
+    /** Connect-device streamable: silent locally, plays on another device. */
     fun isConnectCandidate(candidate: Candidate): Boolean =
         candidate.id.startsWith("connect-", ignoreCase = true) ||
-            candidate.title?.contains("spotify connect", ignoreCase = true) == true
+            candidate.title?.contains("connect", ignoreCase = true) == true
 
     fun isPreviewCandidate(candidate: Candidate): Boolean =
         candidate.id.startsWith("preview-", ignoreCase = true) ||
             candidate.title?.contains("preview", ignoreCase = true) == true
 
     /**
-     * Order in which streamables should be loaded/tried.
-     *
-     * Loading a Connect streamable can start playback on the user's Spotify
-     * device (when the extension's start-on-load option is on), so it must
-     * not even be loaded when an audible preview/HTTPS streamable exists and
-     * the user has not opted into start-on-load. With start-on-load on, the
-     * user explicitly wants Connect playback, so Connect goes first.
+     * Order in which streamables should be loaded/tried: audible streams
+     * first (best quality first), silent Connect-device streams last so
+     * they are never loaded when an audible stream exists.
      */
-    fun orderCandidates(
-        candidates: List<Candidate>,
-        connectStartEnabled: Boolean
-    ): List<Candidate> {
+    fun orderCandidates(candidates: List<Candidate>): List<Candidate> {
         val byQuality = compareByDescending<Candidate> { it.quality }
         val connect = candidates.filter { isConnectCandidate(it) }.sortedWith(byQuality)
         val audible = candidates.filter { !isConnectCandidate(it) }.sortedWith(byQuality)
-        return if (connectStartEnabled) connect + audible else audible + connect
+        return audible + connect
     }
 
     enum class SourceKind { HTTPS, RAW }

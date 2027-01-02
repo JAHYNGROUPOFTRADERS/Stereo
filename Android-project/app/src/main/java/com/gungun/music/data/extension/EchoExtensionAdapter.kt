@@ -16,7 +16,6 @@ import com.gungun.music.domain.model.TrackChapterInfo
 import com.gungun.music.domain.model.TrackLyrics
 import com.gungun.music.extension.GungunMusicExtension
 import dev.brahmkshatriya.echo.common.clients.AlbumClient
-import dev.brahmkshatriya.echo.common.clients.ArtistClient
 import dev.brahmkshatriya.echo.common.clients.ExtensionClient
 import dev.brahmkshatriya.echo.common.clients.HomeFeedClient
 import dev.brahmkshatriya.echo.common.clients.LibraryFeedClient
@@ -125,12 +124,10 @@ class EchoExtensionAdapter(
 
     fun getWebViewLoginRequest(): WebViewRequest<List<User>>? {
         val loginClient = client as? LoginClient.WebView ?: return null
-        LoginGuard.missingConfigMessage(id, credentialStore?.getString(LoginGuard.CLIENT_ID_KEY))
-            ?.let { throw IllegalStateException(it) }
         return loginClient.webViewRequest
     }
 
-    /** Settings this source declares (e.g. Spotify Client ID), with current values. */
+    /** Settings this source declares, with current values. */
     suspend fun settingItems(): List<ExtensionSettingItem> {
         ensureInitialized()
         val store = credentialStore
@@ -247,20 +244,14 @@ class EchoExtensionAdapter(
 
     private fun clearScopedCookies() {
         runCatching {
-            // Do NOT read webViewRequest here: for Spotify it throws when no
-            // Client ID is set and regenerates PKCE state on every access.
-            // Derive the origins to clear from the extension id only.
+            // Do NOT read webViewRequest here: some extensions regenerate
+            // auth state on every access. Derive origins from the id only.
             val key = id.lowercase()
             val origins = buildSet {
                 when {
                     key.contains("youtube") -> {
                         add("https://music.youtube.com")
                         add("https://www.youtube.com")
-                    }
-                    key.contains("spotify") -> {
-                        add("https://accounts.spotify.com")
-                        add("https://open.spotify.com")
-                        add("https://www.spotify.com")
                     }
                 }
             }
@@ -338,8 +329,6 @@ class EchoExtensionAdapter(
 
     companion object {
         private const val KEY_SAVED_USER = "__gungun_saved_user__"
-        // Spotify Connect extension setting: start device playback on load.
-        private const val KEY_START_ON_LOAD = "start_on_load"
     }
 
     override suspend fun getTrending(limit: Int): List<Track> {
@@ -406,17 +395,11 @@ class EchoExtensionAdapter(
         }
 
         // Order streamables so audible audio is tried before a silent
-        // Spotify Connect stream. Loading the Connect streamable can start
-        // playback on a Connect device, so it is only loaded first when the
-        // user enabled the extension's start-on-load option; otherwise the
-        // HTTPS preview (when offered) plays inside Stereo with sound.
-        val connectStartEnabled = SpotifySourceIds.isSpotifyId(id) &&
-            credentialStore?.getBoolean(KEY_START_ON_LOAD) == true
+        // Connect-device stream (which plays on another device, not here).
         val orderedIds = StreamSelectionLogic.orderCandidates(
             serverStreamables.map {
                 StreamSelectionLogic.Candidate(it.id, it.title, it.quality)
-            },
-            connectStartEnabled = connectStartEnabled
+            }
         ).map { it.id }
         val orderedStreamables = orderedIds.mapNotNull { candidateId ->
             serverStreamables.firstOrNull { it.id == candidateId }
@@ -424,8 +407,7 @@ class EchoExtensionAdapter(
 
         var lastError: Throwable? = null
         // A Raw source is only a fallback: keep looking for a playable HTTPS
-        // source in later streamables before settling for Raw (which for
-        // Spotify Connect is silent in Stereo).
+        // source in later streamables before settling for Raw.
         var rawFallback: ResolvedStream? = null
         var sawConnectOnly = false
         for ((idx, streamable) in orderedStreamables.withIndex()) {
@@ -433,11 +415,10 @@ class EchoExtensionAdapter(
                 streamable.id, streamable.title, streamable.quality
             )
             val isConnect = StreamSelectionLogic.isConnectCandidate(candidate)
-            if (isConnect && !connectStartEnabled && SpotifySourceIds.isSpotifyId(id)) {
-                // The Connect stream is silent inside Stereo and start-on-load
-                // is off, so loading/playing it can only produce silence
-                // (even when a preview attempt already failed). Skip it and
-                // explain instead of pretending the track is playing.
+            if (isConnect) {
+                // A Connect-device stream is silent inside Stereo; loading it
+                // can only produce silence. Skip it and explain instead of
+                // pretending the track is playing.
                 sawConnectOnly = true
                 continue
             }
@@ -489,9 +470,6 @@ class EchoExtensionAdapter(
                                     provider.provide(position, length)
                             }
                         )
-                        // Connect Raw with start-on-load on is the user's
-                        // explicit choice: use it now, do not load previews.
-                        if (isConnect && connectStartEnabled) return rawFallback
                     }
                 }
                 Log.d("StereoPerf", "[$id] loadStreamableMedia #$idx returned no HTTP audio (${SystemClock.elapsedRealtime() - t1} ms)")
@@ -501,14 +479,11 @@ class EchoExtensionAdapter(
             }
         }
         // Raw fallback is intentionally not cached: providers can be
-        // stateful (Connect) and a cached silent stream poisoned retries.
+        // stateful and a cached silent stream poisoned retries.
         rawFallback?.let { return it }
         if (sawConnectOnly) {
             throw IllegalStateException(
-                "No playable preview was available, and Spotify Connect needs an active " +
-                    "Spotify device. Open Spotify and play " +
-                    "anything once, enable \"Start Connect playback on track load\" in this " +
-                    "source's Settings, or switch Playback mode to Preview."
+                "No playable audio was available from $displayName for this track."
             )
         }
         throw IllegalStateException(
@@ -591,141 +566,6 @@ class EchoExtensionAdapter(
         return result
     }
 
-    /**
-     * Resolves a shared Spotify link (track, album, playlist, artist or Liked Songs)
-     * into a Stereo collection and its playable tracks.
-     */
-    suspend fun loadLinkContent(url: String): Pair<SourceCollection?, List<Track>>? {
-        ensureInitialized()
-        val (type, rawId) = parseSpotifyLink(url) ?: return null
-        val uri = when {
-            rawId.startsWith("spotify:") -> rawId
-            type == "collection" -> "spotify:collection:$rawId"
-            else -> "spotify:$type:$rawId"
-        }
-        return when (type) {
-            "track" -> {
-                val trackClient = client as? TrackClient ?: return null
-                val loaded = runCatching {
-                    trackClient.loadTrack(EchoTrack(id = uri, title = ""), isDownload = false)
-                }.getOrElse { t ->
-                    if (t.isAuthError()) throw t
-                    return null
-                }
-                echoTrackCache[loaded.id] = loaded
-                null to listOf(toGungunTrack(loaded))
-            }
-            "playlist", "collection" -> {
-                val playlistClient = client as? PlaylistClient ?: return null
-                val fallbackTitle = if (type == "collection") "Liked Songs" else "Spotify Playlist"
-                val stub = Playlist(id = uri, title = fallbackTitle, isEditable = false)
-                val loaded = runCatching { playlistClient.loadPlaylist(stub) }.getOrElse { t ->
-                    if (t.isAuthError()) throw t
-                    stub
-                }
-                echoPlaylistCache[loaded.id] = loaded
-                val feed = playlistClient.loadTracks(loaded)
-                val echoTracks = if (feed != null) {
-                    loadAllPages(feed, feed.notSortTabs.firstOrNull(), maxPages = 40)
-                } else {
-                    emptyList()
-                }
-                if (echoTracks.isEmpty()) {
-                    null
-                } else {
-                    echoTracks.forEach { echoTrackCache[it.id] = it }
-                    val collection = SourceCollection(
-                        id = loaded.id,
-                        title = loaded.title.ifBlank { fallbackTitle },
-                        subtitle = loaded.subtitle ?: loaded.authors.joinToString(", ") { it.name }.takeIf { it.isNotBlank() },
-                        artworkUri = loaded.cover.toUrlOrNull(),
-                        isPlaylist = true,
-                        extensionId = id
-                    )
-                    collection to echoTracks.map { toGungunTrack(it) }
-                }
-            }
-            "album" -> {
-                val albumClient = client as? AlbumClient ?: return null
-                val stub = Album(id = uri, title = "")
-                val loaded = runCatching { albumClient.loadAlbum(stub) }.getOrElse { t ->
-                    if (t.isAuthError()) throw t
-                    stub
-                }
-                echoAlbumCache[loaded.id] = loaded
-                val feed = albumClient.loadTracks(loaded)
-                val echoTracks = if (feed != null) {
-                    loadAllPages(feed, feed.notSortTabs.firstOrNull(), maxPages = 20)
-                } else {
-                    emptyList()
-                }
-                if (echoTracks.isEmpty()) {
-                    null
-                } else {
-                    echoTracks.forEach { echoTrackCache[it.id] = it }
-                    val collection = SourceCollection(
-                        id = loaded.id,
-                        title = loaded.title.ifBlank { "Spotify Album" },
-                        subtitle = loaded.subtitle ?: loaded.artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() },
-                        artworkUri = loaded.cover.toUrlOrNull(),
-                        isPlaylist = false,
-                        extensionId = id
-                    )
-                    collection to echoTracks.map { toGungunTrack(it) }
-                }
-            }
-            "artist" -> {
-                val artistClient = client as? ArtistClient ?: return null
-                val stub = Artist(id = uri, name = "")
-                val loaded = runCatching { artistClient.loadArtist(stub) }.getOrDefault(stub)
-                val feed = artistClient.loadFeed(loaded) ?: return null
-                val shelvesInFeed = loadAllPages(feed, feed.notSortTabs.firstOrNull(), maxPages = 2)
-                val echoTracks = ArrayList<EchoTrack>()
-                for (shelf in shelvesInFeed) {
-                    when (shelf) {
-                        is Shelf.Lists.Tracks -> echoTracks += shelf.list
-                        is Shelf.Lists.Items -> echoTracks += shelf.list.filterIsInstance<EchoTrack>()
-                        is Shelf.Item -> (shelf.media as? EchoTrack)?.let { echoTracks += it }
-                        else -> Unit
-                    }
-                    if (echoTracks.size >= 50) break
-                }
-                if (echoTracks.isEmpty()) {
-                    null
-                } else {
-                    val chosen = echoTracks.distinctBy { it.id }.take(50)
-                    chosen.forEach { echoTrackCache[it.id] = it }
-                    null to chosen.map { toGungunTrack(it) }
-                }
-            }
-            else -> null
-        }
-    }
-
-    /** Extracts a Spotify entity type and id from a URL or `spotify:` URI. */
-    private fun parseSpotifyLink(input: String): Pair<String, String>? {
-        val text = input.trim()
-        val uriMatch = Regex(
-            "spotify:(track|album|playlist|artist|collection):([A-Za-z0-9:_-]+)",
-            RegexOption.IGNORE_CASE
-        ).find(text)
-        if (uriMatch != null) {
-            return uriMatch.groupValues[1].lowercase() to uriMatch.groupValues[2]
-        }
-        val url = Regex("https?://[^\\s\"'<>]+").find(text)?.value ?: text
-        val parsed = android.net.Uri.parse(url)
-        val host = parsed.host?.lowercase().orEmpty()
-        if (host != "open.spotify.com" && !host.endsWith(".spotify.com")) return null
-        val segments = parsed.pathSegments.filter { it.isNotBlank() }
-        val types = setOf("track", "album", "playlist", "artist", "collection")
-        val typeIndex = segments.indexOfFirst { it.lowercase() in types }
-        if (typeIndex < 0 || typeIndex + 1 >= segments.size) return null
-        val type = segments[typeIndex].lowercase()
-        var entityId = segments[typeIndex + 1]
-        if (type == "collection") entityId = "tracks"
-        return type to entityId
-    }
-
     private suspend fun extractShelvesFromFeed(feed: Feed<Shelf>, limitPerShelf: Int): List<SourceShelf> {
         val shelves = ArrayList<SourceShelf>()
         val tabs = if (feed.notSortTabs.isEmpty()) listOf<Tab?>(null) else feed.notSortTabs.take(3)
@@ -793,7 +633,7 @@ class EchoExtensionAdapter(
                     }
                 }
                 is Shelf.Item -> {
-                    // Spotify returns Recently Played items as single Shelf.Item entries.
+                    // Some sources return Recently Played items as single Shelf.Item entries.
                     val tracks = ArrayList<Track>()
                     val collections = ArrayList<SourceCollection>()
                     addItem(shelf.media, tracks, collections)

@@ -87,7 +87,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
         setContent {
             GungunAppRoot(viewModel = viewModel)
         }
@@ -96,26 +95,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
-    }
-
-    /** Opens a shared or clicked Spotify link directly in Stereo. */
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
-        val text = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data?.toString()
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
-            else -> null
-        } ?: return
-        val link = extractSpotifyLink(text) ?: return
-        viewModel.openSpotifyLink(link)
-    }
-
-    private fun extractSpotifyLink(text: String): String? {
-        val trimmed = text.trim()
-        if (trimmed.startsWith("spotify:", ignoreCase = true)) return trimmed
-        return Regex("""https?://(?:open\.spotify\.com|spotify\.link)/[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-            .find(text)?.value
     }
 }
 
@@ -347,6 +326,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                             onOpenCollection = viewModel::openCollection,
                             onCloseCollection = viewModel::closeCollection,
                             onDismissMessage = viewModel::dismissOnlineMessage,
+                            onRetryDefaultSources = viewModel::retryDefaultSources,
                             onOpenExtensionSettings = viewModel::openExtensionSettings,
                             onCloseExtensionSettings = viewModel::closeExtensionSettings,
                             onUpdateExtensionSetting = viewModel::updateExtensionSetting,
@@ -533,7 +513,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
                     viewModel.consumeShareText()
                 }
 
-                // Automatic sign-in dialog (opened from a Spotify link or library prompt).
+                // Automatic sign-in dialog (opened from a library prompt).
                 loginRequest?.let { req ->
                     EchoWebViewLoginDialog(
                         title = req.title,

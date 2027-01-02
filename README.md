@@ -9,8 +9,8 @@
 A privacy-first Android music player with a frosted **liquid-glass UI**, built
 with **Kotlin + Jetpack Compose + Media3 (ExoPlayer)**. Stereo plays your
 on-device library offline and runs user-installed **Echo-format `.eapk`
-extensions** for online sources — you choose the sources, Stereo ships with
-no bundled scrapers, no ads, and no trackers.
+extensions** for online sources — JioSaavn installs automatically as the default source on first launch
+(YouTube too); no ads, and no trackers.
 
 ![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026)-D8B77A?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
@@ -24,12 +24,21 @@ no bundled scrapers, no ads, and no trackers.
 
 ## Screenshots
 
-Captured from Stereo **2.9.0** running in an Android 12 (API 31) emulator
-during release testing — a real app screen, no mockup. (The emulator's
-guest system ANR dialog blocked clean captures of later screens in that
-run; the app process stayed alive with no crashes in logcat.)
+20 real captures from Stereo **2.10.0** running in an Android 12 (API 31)
+emulator during release testing — no mockups. The emulator had no internet,
+so the default-source auto-install failure/retry state is shown honestly;
+JioSaavn/YouTube were then installed from the official packages to capture
+the installed/default and login screens.
 
-<img src="docs/screenshots/01-onboarding.svg" alt="Stereo onboarding, liquid-glass UI" width="320" />
+<img src="docs/screenshots/01-onboarding.svg" alt="Onboarding" width="180" /> <img src="docs/screenshots/02-home.svg" alt="Home" width="180" /> <img src="docs/screenshots/03-explore-default-source.svg" alt="Explore — default source status" width="180" /> <img src="docs/screenshots/04-add-source.svg" alt="Add source" width="180" />
+
+<img src="docs/screenshots/05-source-consent.svg" alt="Source consent" width="180" /> <img src="docs/screenshots/06-explore-jiosaavn.svg" alt="Explore — JioSaavn" width="180" /> <img src="docs/screenshots/07-add-source-installed.svg" alt="JioSaavn Installed" width="180" /> <img src="docs/screenshots/08-youtube-consent.svg" alt="YouTube consent" width="180" />
+
+<img src="docs/screenshots/09-explore-youtube-signin.svg" alt="YouTube sign-in" width="180" /> <img src="docs/screenshots/10-sources-list.svg" alt="Sources list" width="180" /> <img src="docs/screenshots/11-youtube-login.svg" alt="YouTube login" width="180" /> <img src="docs/screenshots/12-cookie-paste-login.svg" alt="Cookie paste login" width="180" />
+
+<img src="docs/screenshots/13-search.svg" alt="Search" width="180" /> <img src="docs/screenshots/14-library.svg" alt="Library" width="180" /> <img src="docs/screenshots/15-settings.svg" alt="Settings" width="180" /> <img src="docs/screenshots/16-settings-appearance.svg" alt="Settings appearance" width="180" />
+
+<img src="docs/screenshots/17-settings-more.svg" alt="Settings more" width="180" /> <img src="docs/screenshots/18-explore-default-ready.svg" alt="Default sources ready" width="180" /> <img src="docs/screenshots/19-explore-menu.svg" alt="Explore menu" width="180" /> <img src="docs/screenshots/20-source-settings.svg" alt="Source settings" width="180" />
 
 ---
 
@@ -62,16 +71,19 @@ run; the app process stayed alive with no crashes in logcat.)
   lyrics support, sign-in required, source returned nothing), Stereo says
   exactly that instead of a generic error.
 
-### Four official sources
-Installable from the **Explore** tab, published from
-[JAHYNGROUPOFTRADERS/Stereo-Sources](https://github.com/JAHYNGROUPOFTRADERS/Stereo-Sources):
+### Official sources
+Published from
+[JAHYNGROUPOFTRADERS/Stereo-Sources](https://github.com/JAHYNGROUPOFTRADERS/Stereo-Sources).
+**JioSaavn auto-installs on first launch and is the default source**;
+**YouTube auto-installs too**. Both go through the same signature/trust
+verification as a manual install, show as Installed in the Sources list,
+and retry on the next launch if the first download fails (e.g. offline).
 
 | Source | Package |
 |---|---|
+| JioSaavn source (default, auto-installed) | `jiosaavn-source.eapk` |
+| YouTube source (auto-installed) | `youtube-source.eapk` |
 | Download source | `download-source.eapk` |
-| YouTube source | `youtube-source.eapk` |
-| JioSaavn source | `jiosaavn-source.eapk` |
-| Spotify Connect | `spotify_connect.eapk` (from [echo-spotify-connect-extension](https://github.com/JAHYNGROUPOFTRADERS/echo-spotify-connect-extension), official Spotify Web API, your own Client ID) |
 
 You can also install any compatible Echo `.eapk` from a file or URL.
 
@@ -89,8 +101,9 @@ You can also install any compatible Echo `.eapk` from a file or URL.
    [Releases](https://github.com/JAHYNGROUPOFTRADERS/Stereo/releases).
 2. Allow "install unknown apps" for your browser/file manager if Android asks.
 3. Open Stereo, grant the audio permission for your local library.
-4. Go to **Explore** to add online sources (the four official sources above,
-   or your own `.eapk` file/URL) and approve the install consent screen.
+4. JioSaavn (default) and YouTube sources install automatically on first
+   launch. Go to **Explore** for more sources (your own `.eapk` file/URL)
+   and approve the install consent screen for those.
 
 > The Android package name remains `com.gungun.music` for update
 > compatibility with earlier installs; the app is Stereo.
@@ -100,9 +113,11 @@ You can also install any compatible Echo `.eapk` from a file or URL.
 - **Add a source:** Explore → pick an official source, or install from
   file/URL. Review the package name, version and signer on the consent
   screen before approving.
-- **Sign in:** sources that need an account (e.g. Spotify Connect) open
-  their own login/settings inside Stereo — enter your own Client ID where
-  the source asks for it.
+- **Sign in (YouTube):** tap Sign in on the YouTube source and complete
+  Google sign-in in the in-app page. If Google blocks the in-app page,
+  Stereo offers a **cookie-paste** route with step-by-step instructions
+  (Firefox + Cookie-Editor on phone, or PC browser) so login still
+  completes.
 - **Lyrics / Radio / Share:** open Now Playing and use the glass dock —
   Lyrics shows timed lines when the source provides them, Radio queues
   related tracks, Share sends the source's share link.
@@ -133,14 +148,16 @@ export ANDROID_KEY_PASSWORD=...
 Release builds keep the Echo common API and host libraries unobfuscated
 (see `app/proguard-rules.pro`) so runtime-loaded extensions keep linking.
 
-## Testing status (2.9.0)
+## Testing status (2.10.0)
 
-- Verified: debug + signed release builds, 65 unit tests, lint, and
-  install/launch/navigation in an Android 12 emulator with logcat checked
-  for crashes (screenshots above are from that run).
-- Still needs a real phone: Spotify sign-in/Connect playback with a real
-  Client ID, online source playback end-to-end, and final visual check.
-  Emulator results are not a substitute for on-device testing.
+- Verified: unit tests, lint, signed release build, and
+  install/launch/navigation in an Android 12 (API 31) emulator with logcat
+  checked for crashes (screenshots above are from that run), including
+  first-launch JioSaavn/YouTube auto-install.
+- Still needs a real phone: YouTube Google sign-in with a real account
+  (in-app page and cookie-paste route), online playback end-to-end, and
+  final visual check. Emulator results are not a substitute for
+  on-device testing.
 
 ## License
 

@@ -80,7 +80,6 @@ import com.gungun.music.data.extension.ExtensionManager
 import com.gungun.music.data.extension.ExtensionSettingItem
 import com.gungun.music.data.extension.ExtensionSettingKind
 import com.gungun.music.data.extension.InstalledExtension
-import com.gungun.music.data.extension.SpotifySourceIds
 import com.gungun.music.domain.model.PlaybackState
 import com.gungun.music.domain.model.SourceCollection
 import com.gungun.music.domain.model.Track
@@ -102,10 +101,7 @@ import com.gungun.music.ui.theme.GungunTheme
 private const val DOWNLOAD_SOURCE_URL = com.gungun.music.data.extension.StereoSources.DOWNLOAD_SOURCE_URL
 private const val YOUTUBE_SOURCE_URL = com.gungun.music.data.extension.StereoSources.YOUTUBE_SOURCE_URL
 private const val JIOSAAVN_SOURCE_URL = com.gungun.music.data.extension.StereoSources.JIOSAAVN_SOURCE_URL
-private const val SPOTIFY_SOURCE_URL = com.gungun.music.data.extension.StereoSources.SPOTIFY_SOURCE_URL
 private const val SOURCE_REPO_DISPLAY = com.gungun.music.data.extension.StereoSources.REPO_DISPLAY
-private const val SPOTIFY_REPO_DISPLAY =
-    com.gungun.music.data.extension.StereoSources.SPOTIFY_CONNECT_REPO_DISPLAY
 
 private enum class YtFilterChip(val label: String) {
     ALL("All"),
@@ -145,6 +141,7 @@ fun ExploreScreen(
     onUpdateExtensionSetting: (ExtensionSettingItem) -> Unit = {},
     onClickExtensionSetting: (String) -> Unit = {},
     onRemoveExtension: (String) -> Unit = {},
+    onRetryDefaultSources: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val palette = GungunTheme.palette
@@ -387,15 +384,19 @@ fun ExploreScreen(
 
     // Add source dialog — verified GitHub release links + local .eapk file picker.
     if (showAddSourceDialog) {
+        val installedIds = onlineState.extensions.map { it.id }.toSet()
         val sources = listOf(
-            Triple("Download source", "$SOURCE_REPO_DISPLAY/download-source.eapk", DOWNLOAD_SOURCE_URL),
-            Triple("YouTube source", "$SOURCE_REPO_DISPLAY/youtube-source.eapk", YOUTUBE_SOURCE_URL),
-            Triple("JioSaavn source", "$SOURCE_REPO_DISPLAY/jiosaavn-source.eapk", JIOSAAVN_SOURCE_URL),
             Triple(
-                "Spotify Connect source",
-                "$SPOTIFY_REPO_DISPLAY/spotify_connect.eapk",
-                SPOTIFY_SOURCE_URL
-            )
+                "JioSaavn source (default)" +
+                    if (ExtensionManager.DEFAULT_SOURCE_ID in installedIds) " · Installed" else "",
+                "$SOURCE_REPO_DISPLAY/jiosaavn-source.eapk", JIOSAAVN_SOURCE_URL
+            ),
+            Triple(
+                "YouTube source" +
+                    if (ExtensionManager.YOUTUBE_SOURCE_ID in installedIds) " · Installed" else "",
+                "$SOURCE_REPO_DISPLAY/youtube-source.eapk", YOUTUBE_SOURCE_URL
+            ),
+            Triple("Download source", "$SOURCE_REPO_DISPLAY/download-source.eapk", DOWNLOAD_SOURCE_URL)
         )
         AlertDialog(
             onDismissRequest = { showAddSourceDialog = false },
@@ -630,7 +631,7 @@ fun ExploreScreen(
         )
     }
 
-    // Extension settings dialog (e.g. Spotify Client ID entry).
+    // Extension settings dialog.
     // "Done" saves any typed-but-unsaved text instead of discarding it.
     onlineState.settingsSourceId?.let { settingsSourceId ->
         val sourceName = onlineState.extensions.firstOrNull { it.id == settingsSourceId }?.name
@@ -894,6 +895,37 @@ fun ExploreScreen(
             }
         }
 
+        // Default-source auto-install status (JioSaavn default + YouTube).
+        onlineState.defaultSourceStatus?.let { status ->
+            item {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = GungunSpacing.md),
+                    elevated = true
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(GungunSpacing.xs)) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.primaryText
+                        )
+                        if (!onlineState.defaultSourcesInstalling &&
+                            onlineState.extensions.none {
+                                it.id == ExtensionManager.DEFAULT_SOURCE_ID && !it.quarantined
+                            }
+                        ) {
+                            GlassButton(
+                                text = "Phir se try karo (Retry)",
+                                primary = true,
+                                onClick = onRetryDefaultSources
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Quarantined sources: visible with reason + repair path, never silent.
         if (quarantinedExtensions.isNotEmpty()) {
             item {
@@ -941,7 +973,6 @@ fun ExploreScreen(
             activeSource.signedInUserName.isNullOrBlank()
         ) {
             item {
-                val isSpotify = SpotifySourceIds.isSpotifyId(activeSource.id)
                 GlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -966,13 +997,8 @@ fun ExploreScreen(
                                     color = palette.primaryText
                                 )
                                 Text(
-                                    text = if (isSpotify) {
-                                        "First add your Spotify Client ID in Settings, " +
-                                            "then sign in to load your playlists."
-                                    } else {
-                                        "Connect your account to see your playlists " +
-                                            "and personalized picks."
-                                    },
+                                    text = "Connect your account to see your playlists " +
+                                        "and personalized picks.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.secondaryText
                                 )
@@ -1726,10 +1752,14 @@ private fun SourceStatusChip(ext: InstalledExtension, isActive: Boolean) {
     val palette = GungunTheme.palette
     val (label, color) = when {
         ext.quarantined -> "Quarantined" to palette.warning
+        ext.id == ExtensionManager.DEFAULT_SOURCE_ID && isActive ->
+            "Installed · Default" to palette.success
+        ext.id == ExtensionManager.DEFAULT_SOURCE_ID ->
+            "Installed · Default" to palette.accent
         !ext.signedInUserName.isNullOrBlank() -> "Signed in" to palette.success
         ext.supportsSignIn -> "Sign-in needed" to palette.accent
-        isActive -> "Active" to palette.success
-        else -> "Ready" to palette.secondaryText
+        isActive -> "Installed · Active" to palette.success
+        else -> "Installed" to palette.secondaryText
     }
     Text(
         text = label,

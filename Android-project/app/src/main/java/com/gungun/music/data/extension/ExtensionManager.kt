@@ -104,16 +104,9 @@ data class PendingExtensionInstall(
     val isUpdate: Boolean = false
 )
 
-/** Content resolved from an external source link (for example a shared Spotify link). */
-data class LinkContent(
-    val title: String,
-    val tracks: List<Track>,
-    val collection: SourceCollection? = null
-)
-
 enum class ExtensionSettingKind { TEXT, SWITCH, LIST, SLIDER, MULTIPLE_CHOICE, ACTION, CATEGORY }
 
-/** One user-editable setting declared by an installed extension (e.g. Spotify Client ID). */
+/** One user-editable setting declared by an installed extension. */
 data class ExtensionSettingItem(
     val key: String,
     val title: String,
@@ -197,9 +190,11 @@ class ExtensionManager(
                 ?.forEach { it.setWritable(true); it.delete() }
         }
         try {
-            // Note: Bundled scraping extensions are intentionally NOT auto-seeded.
-            // Only packages explicitly inspected and consented to by the user are loaded.
+            // Upgrade migration: purge sources Stereo no longer supports
+            // (package, pin, credentials, cookies) before anything loads.
+            purgeRemovedSources()
             val entities = runCatching { dao.getAll() }.getOrDefault(emptyList())
+                .filterNot { RemovedSources.isRemovedId(it.id) }
             val active = mutableListOf<InstalledExtension>()
             for (entity in entities) {
                 runCatching {
@@ -235,6 +230,79 @@ class ExtensionManager(
             _extensions.value = active
         } finally {
             _isInitialized.value = true
+        }
+    }
+
+    /** Deletes every trace of removed sources left by older Stereo versions. */
+    private suspend fun purgeRemovedSources() {
+        val entities = runCatching { dao.getAll() }.getOrDefault(emptyList())
+        for (entity in entities.filter { RemovedSources.isRemovedId(it.id) }) {
+            runCatching { dao.delete(entity.id) }
+            runCatching {
+                val pkg = File(extDir, entity.fileName)
+                if (pkg.exists()) { pkg.setWritable(true); pkg.delete() }
+            }
+            runCatching { File(nativeLibRoot, entity.id).deleteRecursively() }
+            runCatching {
+                optRoot.listFiles { f -> f.name.startsWith("${entity.id}_") }
+                    ?.forEach { it.deleteRecursively() }
+            }
+            runCatching { trustStore.removeRecord(entity.id) }
+            runCatching {
+                SecureCredentialStore.clearForExtension(context.applicationContext, entity.id)
+            }
+            quarantineReasons.remove(entity.id)
+        }
+        // Also clear the removed source's WebView cookies, if any survive.
+        runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            for (origin in RemovedSources.COOKIE_ORIGINS) {
+                cm.getCookie(origin).orEmpty().split(";").forEach { pair ->
+                    val name = pair.substringBefore('=').trim()
+                    if (name.isNotEmpty()) cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                }
+            }
+            cm.flush()
+        }
+    }
+
+    /**
+     * First-launch default sources: JioSaavn (the default/active source) and
+     * YouTube are downloaded from the official Stereo-Sources releases and
+     * installed automatically, through the same archive/signature/pinning
+     * verification as a manual install. Already-installed sources are left
+     * untouched. Failures (e.g. offline) are reported in the returned status
+     * and retried on the next launch; they never block or crash the app.
+     */
+    suspend fun ensureDefaultSources(onStatus: (String) -> Unit): String {
+        val defaults = listOf(
+            Triple(DEFAULT_SOURCE_ID, "JioSaavn", StereoSources.JIOSAAVN_SOURCE_URL),
+            Triple(YOUTUBE_SOURCE_ID, "YouTube", StereoSources.YOUTUBE_SOURCE_URL)
+        )
+        val installedIds = _extensions.value.map { it.id.lowercase() }.toSet()
+        val missing = defaults.filter { it.first.lowercase() !in installedIds }
+        if (missing.isEmpty()) return "Default sources ready."
+        val failures = mutableListOf<String>()
+        for ((expectedId, label, url) in missing) {
+            onStatus("Installing $label source…")
+            val result = downloadSourcePackage(url).mapCatching { pending ->
+                if (pending.id.lowercase() != expectedId.lowercase()) {
+                    discardStagedPackage(pending)
+                    error("$label package had unexpected id ${pending.id}.")
+                }
+                installConfirmed(pending).getOrThrow()
+            }
+            result.onFailure {
+                android.util.Log.e("ExtensionManager", "Default source $label install failed", it)
+                failures += label
+            }
+        }
+        return if (failures.isEmpty()) {
+            "JioSaavn is ready as your default source. YouTube source bhi installed hai."
+        } else {
+            "${failures.joinToString(" aur ")} source install nahi ho paya " +
+                "(internet check karo) — app dobara kholne par phir try hoga, " +
+                "ya Sources list se one-tap install kar sakte ho."
         }
     }
 
@@ -313,6 +381,9 @@ class ExtensionManager(
                 maxUncompressedBytes = MAX_UNCOMPRESSED_BYTES
             )
             val manifest = parseManifest(tempFile)
+            if (RemovedSources.isRemovedId(manifest.id)) {
+                error("This source is no longer supported in Stereo.")
+            }
             val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
             val sigResult = ExtensionSecurityVerifier.verifySignatures(
                 file = tempFile,
@@ -379,7 +450,7 @@ class ExtensionManager(
     private suspend fun installConfirmedLocked(pending: PendingExtensionInstall): Result<InstalledExtension> =
             runCatching {
                 val id = pending.id
-                require(id.matches(Regex("^[a-z0-9][a-z0-9._-]{1,40}$"))) {
+                require(id.matches(Regex("^[A-Za-z0-9][A-Za-z0-9._-]{1,40}$"))) {
                     "Invalid extension identifier."
                 }
                 val tempFile = File(pending.tempFilePath).canonicalFile
@@ -469,8 +540,11 @@ class ExtensionManager(
                 throw IllegalStateException(describeInstallError(error), error)
             }
 
-    // NOTE: there is deliberately no inspect+install shortcut. Every package
-    // must pass through the consent dialog (inspect -> user confirms -> installConfirmed).
+    // NOTE: user-picked packages must pass through the consent dialog
+    // (inspect -> user confirms -> installConfirmed). The only exception is
+    // ensureDefaultSources(), which auto-installs Stereo's own official
+    // JioSaavn/YouTube packages from Stereo-Sources after the same
+    // verification, as the user asked for them pre-installed by default.
 
     /** Removes an installed extension, its code file, extracted native libs, and signer pin. */
     suspend fun uninstall(id: String) {
@@ -561,25 +635,8 @@ class ExtensionManager(
             }
         }
 
-    fun getWebViewLoginRequest(sourceId: String): WebViewRequest<List<User>>? {
-        val actualId = resolveSourceId(sourceId)
-        return (loaded[actualId] as? EchoExtensionAdapter)?.getWebViewLoginRequest()
-    }
-
-    /**
-     * Resolves a Spotify alias (`spotify` / `spotify_connect`) to whichever
-     * Spotify package is actually installed; other ids pass through.
-     */
-    fun resolveSourceId(sourceId: String): String =
-        if (SpotifySourceIds.isSpotifyId(sourceId)) {
-            SpotifySourceIds.findInstalledId(loaded.keys) ?: sourceId
-        } else {
-            sourceId
-        }
-
-    /** Installed Spotify extension id (either package), or null. */
-    fun installedSpotifyId(): String? =
-        SpotifySourceIds.findInstalledId(_extensions.value.filter { !it.quarantined }.map { it.id })
+    fun getWebViewLoginRequest(sourceId: String): WebViewRequest<List<User>>? =
+        (loaded[sourceId] as? EchoExtensionAdapter)?.getWebViewLoginRequest()
 
     suspend fun completeLogin(sourceId: String, user: User): Result<Unit> =
         withContext(Dispatchers.IO) {
@@ -905,44 +962,7 @@ class ExtensionManager(
             )
         }
 
-    /** Opens a shared source link (Spotify track, playlist, album or Liked Songs) and loads its tracks. */
-    suspend fun loadSourceLink(url: String, sourceId: String = SPOTIFY_SOURCE_ID): OnlineResult<LinkContent> =
-        withContext(Dispatchers.IO) {
-            val sourceId = resolveSourceId(sourceId)
-            val adapter = loaded[sourceId] as? EchoExtensionAdapter
-                ?: return@withContext OnlineResult.Error(
-                    message = "The Spotify source is not added yet.",
-                    kind = OnlineErrorKind.UNAVAILABLE
-                )
-            val resolvedUrl = resolveRedirects(url)
-            runCatching {
-                val (collection, tracks) = adapter.loadLinkContent(resolvedUrl)
-                    ?: error("This link is not a Spotify track, playlist or album.")
-                if (tracks.isEmpty()) error("No playable tracks were found in this link.")
-                LinkContent(
-                    title = collection?.title ?: tracks.first().title,
-                    tracks = tracks.map { wrapTrack(sourceId, it) },
-                    collection = collection
-                )
-            }.fold(
-                onSuccess = { OnlineResult.Success(it) },
-                onFailure = {
-                    val kind = classifyError(it)
-                    OnlineResult.Error(
-                        message = if (kind == OnlineErrorKind.UNAUTHORIZED) {
-                            "Sign in to Spotify to open this link."
-                        } else {
-                            it.message ?: "Could not open this link."
-                        },
-                        kind = kind,
-                        cause = it
-                    )
-                }
-            )
-        }
-
-
-    // ---- Echo 2.9 client wrappers: lyrics/radio/quick-search/like/save/share/chapters ----
+    // ---- Echo client wrappers: lyrics/radio/quick-search/like/save/share/chapters ----
 
     private fun adapterFor(track: Track): EchoExtensionAdapter? {
         val extId = track.extensionId ?: return null
@@ -1075,37 +1095,6 @@ class ExtensionManager(
             it is ClientException.LoginRequired || it is ClientException.Unauthorized
         }
         return if (auth) OnlineErrorKind.UNAUTHORIZED else OnlineErrorKind.UNAVAILABLE
-    }
-
-    /** Follows short-link redirects (spotify.link only) over HTTPS to the final URL. */
-    private fun resolveRedirects(url: String): String {
-        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
-        if (host != "spotify.link") return url
-        return runCatching {
-            var current = ExtensionSecurityVerifier.validateDownloadUrl(url)
-            var hops = 0
-            while (true) {
-                val request = Request.Builder()
-                    .url(current)
-                    .header("User-Agent", "Mozilla/5.0")
-                    .build()
-                val next = httpClient.newCall(request).execute().use { response ->
-                    if (response.code in 300..399) {
-                        check(++hops <= 5) { "Too many redirects." }
-                        response.header("Location")?.let {
-                            response.request.url.resolve(it)?.toString()
-                        } ?: error("Redirect had no target.")
-                    } else current
-                }
-                if (next == current) return@runCatching current
-                val host = runCatching { java.net.URI(next).host?.lowercase() }.getOrNull()
-                require(host == "open.spotify.com" || host == "spotify.link") {
-                    "Refusing redirect to unexpected host."
-                }
-                current = ExtensionSecurityVerifier.validateDownloadUrl(next)
-            }
-            @Suppress("UNREACHABLE_CODE") current
-        }.getOrElse { url }
     }
 
     private fun activeExtensions(sourceId: String? = null): List<GungunMusicExtension> {
@@ -1358,8 +1347,8 @@ class ExtensionManager(
             val version = json.optString("version").trim().ifBlank { "1.0.0" }
             val entryClass = json.optString("entryClass").trim()
             val description = json.optString("description").trim().takeIf { it.isNotEmpty() }
-            if (!id.matches(Regex("^[a-z0-9][a-z0-9._-]{1,40}$"))) {
-                error("Manifest id must be 2-41 chars of a-z, 0-9, dot, dash or underscore.")
+            if (!id.matches(Regex("^[A-Za-z0-9][A-Za-z0-9._-]{1,40}$"))) {
+                error("Manifest id must be 2-41 chars of letters, digits, dot, dash or underscore.")
             }
             if (name.isBlank()) error("Manifest name is required.")
             if (entryClass.isBlank()) error("Manifest entryClass is required.")
@@ -1471,13 +1460,10 @@ class ExtensionManager(
         const val MANIFEST_NAME = "gungun-extension.json"
         const val DISPLAY_NAME = "Stereo"
         const val DEFAULT_SOURCE_ID = "saavn_music"
+        /** Id of the official YouTube source after manifest normalisation. */
         const val YOUTUBE_SOURCE_ID = "youtube_music"
-        /** Maintained Spotify Connect extension id (see [SpotifySourceIds]). */
-        const val SPOTIFY_SOURCE_ID = SpotifySourceIds.PRIMARY_ID
-        const val LEGACY_SPOTIFY_SOURCE_ID = SpotifySourceIds.LEGACY_ID
         private const val CURRENT_USER_TIMEOUT_MS = 5_000L
         const val SOURCE_RELEASE_BASE = StereoSources.RELEASE_DOWNLOAD_BASE
-        const val SPOTIFY_SOURCE_URL = StereoSources.SPOTIFY_SOURCE_URL
         private const val MAX_PACKAGE_BYTES = 50L * 1024L * 1024L
         private const val MAX_ARCHIVE_ENTRIES = 5_000
         private const val MAX_UNCOMPRESSED_BYTES = 200L * 1024L * 1024L
