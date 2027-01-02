@@ -27,17 +27,6 @@ class StereoSourcesTest {
     }
 
     @Test
-    fun spotifySourceUrl_isMaintainedConnectPackage() {
-        // "Add source -> Spotify" must install the spotify_connect extension
-        // Stereo recognises, not the older spotify-source.eapk package.
-        assertTrue(StereoSources.SPOTIFY_SOURCE_URL.endsWith("/spotify_connect.eapk"))
-        assertTrue(StereoSources.SPOTIFY_SOURCE_URL.contains("echo-spotify-connect-extension"))
-        ExtensionSecurityVerifier.validateDownloadUrl(
-            StereoSources.SPOTIFY_SOURCE_URL, requireGitHubHost = true
-        )
-    }
-
-    @Test
     fun roomSchemaV2Export_containsAllExpectedTables() {
         val schemaFile = File("schemas/com.gungun.music.data.local.db.GungunDatabase/2.json")
         assertTrue("Expected exported Room schema v2 at ${schemaFile.path}", schemaFile.isFile)

@@ -169,12 +169,12 @@ class SecureCredentialStoreTest {
             secureBackend = secure,
             legacyBackend = null,
             cipher = primaryCipher,
-            namespace = "spotify",
+            namespace = "Youtube_music",
             legacyCipher = legacyCipher
         )
         assertEquals("my-client-id", store.getString("client_id"))
         // Re-encrypted under the per-extension key: primary alone can now read it.
-        val migrated = SecureCredentialStore(secure, null, primaryCipher, namespace = "spotify")
+        val migrated = SecureCredentialStore(secure, null, primaryCipher, namespace = "Youtube_music")
         assertEquals("my-client-id", migrated.getString("client_id"))
     }
 }

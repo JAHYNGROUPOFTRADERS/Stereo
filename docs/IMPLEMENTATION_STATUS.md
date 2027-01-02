@@ -11,7 +11,7 @@
 - [x] Zero Ads / Zero Trackers / No Forced Login
 - [~] Physical device verification & live listening QA
 - [x] Extension security: consent dialog, signer pinning, unsigned-downgrade block, legacy no-pin quarantine, hash-verified native libraries
-- [x] Extension settings UI (text/switch/list/slider/multiple-choice/action) for Echo sources, e.g. Spotify Client ID
+- [x] Extension settings UI (text/switch/list/slider/multiple-choice/action) for Echo sources
 - [x] Echo Raw stream support in the player (stereo-raw:// DataSource)
 - [x] Local backup export/import (playlists, favorites, non-sensitive settings; no credentials)
 - [x] GPL-3.0 LICENSE added (legal review still advisable for the Echo UPL dependency)

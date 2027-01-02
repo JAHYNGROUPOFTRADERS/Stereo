@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- No <domain-config> here on purpose: any domain-specific config makes
+     Android require the hostname-aware checkServerTrusted overload, and
+     extension network stacks that call the two-argument overload then fail
+     every HTTPS request with "Domain specific configurations require that
+     hostname aware checkServerTrusted(...) is used" (YouTube sign-in broke
+     this way). The old loopback cleartext exception was for the removed
+     Spotify OAuth redirect; loopback redirects are intercepted in the
+     WebView before loading, so no cleartext exception is needed.
+     Certificate validation stays fully on: system trust anchors only. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <!-- OAuth loopback redirect target (127.0.0.1 callback). The sign-in
-         WebView intercepts this URL before loading it; the exception only
-         prevents a hard cleartext failure if it is ever navigated to. -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
 </network-security-config>

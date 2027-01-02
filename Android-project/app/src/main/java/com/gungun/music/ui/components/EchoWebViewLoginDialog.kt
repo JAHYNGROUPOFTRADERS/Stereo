@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,7 +37,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +55,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.gungun.music.data.extension.CookiePasteLogic
+import com.gungun.music.data.extension.GoogleAuthLogic
 import com.gungun.music.data.extension.OAuthCallbackLogic
 import com.gungun.music.ui.theme.GungunSpacing
 import com.gungun.music.ui.theme.GungunTheme
@@ -63,16 +69,48 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArrayList
 
-private const val SPOTIFY_MOBILE_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+/**
+ * Proven Google ServiceLogin entry for YouTube Music (the same shape other
+ * YouTube Music clients load in a plain WebView). The extension's own
+ * `v3/signin?...GlifWebSignIn` URL is the one users get stuck on, so for
+ * Google flows Stereo loads this instead; the extension's stop-URL regex
+ * (`music.youtube.com/...`) and cookie capture work unchanged.
+ */
+private const val GOOGLE_YOUTUBE_LOGIN_URL =
+    "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube" +
+        "&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
-/** True when [url] is a Google sign-in page, which Google blocks inside app WebViews. */
-private fun isGoogleAuthUrl(url: String): Boolean {
-    val host = runCatching { Uri.parse(url).host }.getOrNull()?.lowercase() ?: return false
-    return host == "accounts.google.com" ||
-        host.endsWith(".accounts.google.com") ||
-        host == "accounts.youtube.com" ||
-        host == "myaccount.google.com"
+/**
+ * Expires only the Google/YouTube session cookies in the WebView jar, so
+ * retrying YouTube sign-in does not sign the user out of other installed
+ * cookie-authenticated sources. CookieManager cannot enumerate cookies, so
+ * the known Google auth cookie names are expired on each Google/YouTube
+ * host (host-only and domain variants).
+ */
+private fun clearGoogleYouTubeCookies() {
+    val cm = CookieManager.getInstance()
+    val names = listOf(
+        "SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "APISID",
+        "SID", "__Secure-3PSID", "__Secure-1PSID", "HSID", "SSID",
+        "LOGIN_INFO", "SIDCC", "__Secure-3PSIDCC", "__Secure-1PSIDCC",
+        "LSID", "ACCOUNT_CHOOSER", "GAPS", "OTZ", "NID", "CONSENT",
+        "VISITOR_INFO1_LIVE", "PREF", "YSC", "DEVICE_INFO"
+    )
+    val hosts = listOf(
+        "https://accounts.google.com", "https://www.google.com",
+        "https://music.youtube.com", "https://www.youtube.com",
+        "https://youtube.com"
+    )
+    val domains = listOf(".google.com", ".youtube.com")
+    for (host in hosts) {
+        for (name in names) {
+            cm.setCookie(host, "$name=; Max-Age=0; Path=/")
+            for (domain in domains) {
+                cm.setCookie(host, "$name=; Max-Age=0; Path=/; Domain=$domain")
+            }
+        }
+    }
+    cm.flush()
 }
 
 /**
@@ -97,10 +135,15 @@ private fun decodeDataHtmlUrl(url: String): String? {
 }
 
 /**
- * Full-screen WebView sign-in screen driven by an Echo [WebViewRequest] (`Cookie`, `Headers`, or `Evaluate`).
- * It renders as an in-app overlay in the Activity window (not a Compose Dialog, where WebView can stay
- * blank on some devices). Intercepts background requests, retries safely when cookies are not yet ready,
- * and automatically closes back into Stereo as soon as sign-in completes without leaving the user on the website.
+ * Full-screen WebView sign-in screen driven by an Echo [WebViewRequest]
+ * (`Cookie`, `Headers`, or `Evaluate`). Renders as an in-app overlay in the
+ * Activity window (not a Compose Dialog, where WebView can stay blank).
+ *
+ * Google/YouTube sign-in runs in a plain WebView with the default user
+ * agent (no UA spoofing, no JS bridges — Google rejects those), captures
+ * cookies from both youtube.com origins, and only completes once the
+ * `SAPISID` cookie the source requires is present. If Google still blocks
+ * the page, a cookie-paste route is offered so login can always complete.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -120,13 +163,12 @@ fun EchoWebViewLoginDialog(
     var completed by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var googleBlocked by remember { mutableStateOf(false) }
-    // Google blocks OAuth inside app WebViews for Spotify, so only the Spotify flow
-    // stops Google sign-in and shows guidance. Other sources (for example YouTube)
-    // keep their normal WebView sign-in flow. Detection uses the initial URL host
-    // (accounts.spotify.com): the Spotify Connect extension stops on a 127.0.0.1
-    // callback, so its stop regex never mentions "spotify".
-    val spotifyFlow = remember(request, title) {
-        OAuthCallbackLogic.isSpotifyFlow(
+    var showCookiePaste by remember { mutableStateOf(false) }
+    var cookiePasteText by remember { mutableStateOf("") }
+    var cookiePasteError by remember { mutableStateOf<String?>(null) }
+    var cookiePasteBusy by remember { mutableStateOf(false) }
+    val googleFlow = remember(request, title) {
+        GoogleAuthLogic.isGoogleFlow(
             initialUrl = request.initialUrl.url,
             stopUrlPattern = request.stopUrlRegex.pattern,
             title = title
@@ -135,7 +177,13 @@ fun EchoWebViewLoginDialog(
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val intercepted = remember { CopyOnWriteArrayList<NetworkRequest>() }
 
-    BackHandler(enabled = true) { onDismiss() }
+    BackHandler(enabled = true) {
+        when {
+            showCookiePaste -> showCookiePaste = false
+            googleBlocked -> googleBlocked = false
+            else -> onDismiss()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -153,12 +201,11 @@ fun EchoWebViewLoginDialog(
         val cm = CookieManager.getInstance()
         cm.flush()
         val direct = cm.getCookie(url).orEmpty()
-        val relatedUrls = when {
-            url.contains("youtube.com", ignoreCase = true) ->
-                listOf("https://www.youtube.com", "https://music.youtube.com", url)
-            url.contains("spotify.com", ignoreCase = true) ->
-                listOf("https://accounts.spotify.com", "https://open.spotify.com", "https://www.spotify.com", url)
-            else -> return direct
+        val relatedUrls = if (url.contains("youtube.com", ignoreCase = true) || googleFlow) {
+            // SAPISID lives on .youtube.com; merge both origins, deduped.
+            listOf("https://music.youtube.com", "https://www.youtube.com", url)
+        } else {
+            return direct
         }
         val merged = LinkedHashMap<String, String>()
         for (origin in relatedUrls) {
@@ -182,10 +229,24 @@ fun EchoWebViewLoginDialog(
         // on a loopback callback that never has cookies. Waiting for cookies
         // there hangs sign-in forever, so complete immediately instead.
         if (OAuthCallbackLogic.shouldSkipCookieGate(url)) return false
-        if (url.contains("spotify.com", ignoreCase = true)) {
-            return !cookie.contains("sp_dc")
+        if (googleFlow) {
+            // The YouTube source rejects login without SAPISID; capturing
+            // cookies before it is set is a silent login failure.
+            return !CookiePasteLogic.hasSapisid(cookie)
         }
         return cookie.isBlank()
+    }
+
+    fun finishWithUsers(view: WebView?, users: List<User>?) {
+        val chosen = users?.firstOrNull()
+        if (chosen != null) {
+            completed = true
+            view?.stopLoading()
+            onSuccess(chosen)
+        } else {
+            inFlight = false
+            completingSignIn = false
+        }
     }
 
     fun tryComplete(view: WebView?, url: String, allowEval: Boolean) {
@@ -200,63 +261,49 @@ fun EchoWebViewLoginDialog(
             is WebViewRequest.Cookie -> {
                 scope.launch {
                     if (OAuthCallbackLogic.shouldSkipCookieGate(url)) {
-                        // Loopback OAuth callback: deliver code/state to the
-                        // extension now; there are no cookies to wait for.
                         val res = runCatching {
                             withContext(Dispatchers.IO) { request.onStop(netReq, "") }
                         }
-                        res.onSuccess { users ->
-                            val chosen = users?.firstOrNull()
-                            if (chosen != null) {
-                                completed = true
-                                view?.stopLoading()
-                                onSuccess(chosen)
-                            } else {
+                        res.onSuccess { finishWithUsers(view, it) }
+                            .onFailure { err ->
                                 inFlight = false
                                 completingSignIn = false
-                                onError("Sign-in did not return an account. Please try again.")
+                                if (!completed) onError(err.message ?: "Sign-in failed.")
                             }
-                        }.onFailure { err ->
-                            inFlight = false
-                            completingSignIn = false
-                            onError(err.message ?: "Sign-in failed.")
-                        }
                         return@launch
                     }
-                    // Brief pause allows Set-Cookie headers to flush into CookieManager.
+                    // Cookies are set asynchronously after the redirect;
+                    // poll for up to ~6s until the required cookie exists.
                     delay(250L)
                     var cookie = collectCookieString(url)
                     var attempts = 0
-                    while (needsMoreCookies(url, cookie) && attempts < 12) {
+                    while (needsMoreCookies(url, cookie) && attempts < 24) {
                         delay(250L)
                         cookie = collectCookieString(url)
                         attempts++
                     }
                     if (needsMoreCookies(url, cookie)) {
-                        // Login is not finished yet (for example a public Spotify page before sign-in).
-                        // Keep the dialog open and wait for a later navigation with the real cookie.
+                        // Not signed in yet (or cookies never arrived). Keep
+                        // the dialog open; for Google flows offer the
+                        // cookie-paste route instead of failing silently.
                         inFlight = false
                         completingSignIn = false
+                        if (googleFlow) googleBlocked = true
                         return@launch
                     }
                     val res = runCatching {
                         withContext(Dispatchers.IO) { request.onStop(netReq, cookie) }
                     }
-                    res.onSuccess { users ->
-                        val chosen = users?.firstOrNull()
-                        if (chosen != null) {
-                            completed = true
-                            view?.stopLoading()
-                            onSuccess(chosen)
-                        } else {
+                    res.onSuccess { finishWithUsers(view, it) }
+                        .onFailure { err ->
                             inFlight = false
                             completingSignIn = false
+                            if (completed) return@onFailure
+                            // Google flow: keep the cookie-paste fallback
+                            // open; onError would close the whole dialog.
+                            if (googleFlow) googleBlocked = true
+                            else onError(err.message ?: "Sign-in failed.")
                         }
-                    }.onFailure { err ->
-                        inFlight = false
-                        completingSignIn = false
-                        onError(err.message ?: "Sign-in failed.")
-                    }
                 }
             }
             is WebViewRequest.Headers -> {
@@ -265,26 +312,18 @@ fun EchoWebViewLoginDialog(
                     val res = runCatching {
                         withContext(Dispatchers.IO) { request.onStop(intercepted.toList()) }
                     }
-                    res.onSuccess { users ->
-                        val chosen = users?.firstOrNull()
-                        if (chosen != null) {
-                            completed = true
-                            view?.stopLoading()
-                            onSuccess(chosen)
-                        } else {
+                    res.onSuccess { finishWithUsers(view, it) }
+                        .onFailure { err ->
                             inFlight = false
                             completingSignIn = false
+                            if (!completed) onError(err.message ?: "Sign-in failed.")
                         }
-                    }.onFailure { err ->
-                        inFlight = false
-                        completingSignIn = false
-                        onError(err.message ?: "Sign-in failed.")
-                    }
                 }
             }
             is WebViewRequest.Evaluate -> {
                 if (!allowEval) {
                     inFlight = false
+                    completingSignIn = false
                     return
                 }
                 view?.evaluateJavascript(request.javascriptToEvaluate) { raw ->
@@ -292,22 +331,58 @@ fun EchoWebViewLoginDialog(
                         val res = runCatching {
                             withContext(Dispatchers.IO) { request.onStop(netReq, raw) }
                         }
-                        res.onSuccess { users ->
-                            val chosen = users?.firstOrNull()
-                            if (chosen != null) {
-                                completed = true
-                                view.stopLoading()
-                                onSuccess(chosen)
-                            } else {
+                        res.onSuccess { finishWithUsers(view, it) }
+                            .onFailure { err ->
                                 inFlight = false
+                                completingSignIn = false
+                                if (!completed) onError(err.message ?: "Sign-in failed.")
                             }
-                        }.onFailure { err ->
-                            inFlight = false
-                            completingSignIn = false
-                            onError(err.message ?: "Sign-in failed.")
-                        }
                     }
                 }
+            }
+        }
+    }
+
+    fun submitPastedCookies() {
+        val cookieRequest = request as? WebViewRequest.Cookie ?: return
+        val normalized = CookiePasteLogic.normalize(cookiePasteText)
+        when {
+            normalized == null -> {
+                cookiePasteError = "Cookie samajh nahi aayi. Poora cookie text paste karo " +
+                    "(Header String ya Cookie-Editor JSON)."
+                return
+            }
+            googleFlow && !CookiePasteLogic.hasSapisid(normalized) -> {
+                cookiePasteError = "Is cookie me SAPISID= nahi hai — YouTube login iske bina " +
+                    "nahi hoga. music.youtube.com par login karke wahi se cookie export karo."
+                return
+            }
+        }
+        cookiePasteError = null
+        cookiePasteBusy = true
+        scope.launch {
+            val res = runCatching {
+                withContext(Dispatchers.IO) {
+                    cookieRequest.onStop(
+                        NetworkRequest(url = "https://music.youtube.com/"),
+                        normalized
+                    )
+                }
+            }
+            cookiePasteBusy = false
+            res.onSuccess { users ->
+                val chosen = users?.firstOrNull()
+                if (chosen != null) {
+                    completed = true
+                    cookiePasteText = ""
+                    onSuccess(chosen)
+                } else {
+                    cookiePasteError = "Cookie accept nahi hui — shayad expire ho gayi hai. " +
+                        "Browser me dobara login karke fresh cookie paste karo."
+                }
+            }.onFailure { err ->
+                cookiePasteError = err.message
+                    ?: "Login fail ho gaya. Fresh cookie paste karke dobara try karo."
             }
         }
     }
@@ -333,6 +408,11 @@ fun EchoWebViewLoginDialog(
                     color = palette.primaryText,
                     modifier = Modifier.weight(1f)
                 )
+                if (request is WebViewRequest.Cookie) {
+                    TextButton(onClick = { showCookiePaste = true }) {
+                        Text("Cookie paste", color = palette.accent)
+                    }
+                }
                 IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -368,15 +448,15 @@ fun EchoWebViewLoginDialog(
                             settings.allowContentAccess = false
                             settings.cacheMode =
                                 if (request.dontCache) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+                            // Plain WebView, default user agent: Google
+                            // rejects spoofed/desktop UAs and JS bridges on
+                            // its sign-in page. Only an extension-provided
+                            // UA (non-Google flows) is honoured.
                             val initialUserAgent = request.initialUrl.headers.entries
                                 .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
                                 ?.value
-                            settings.userAgentString = when {
-                                // Spotify's accounts page rejects desktop user agents on phones, so
-                                // present the sign-in page as the phone's Chrome browser.
-                                spotifyFlow -> SPOTIFY_MOBILE_USER_AGENT
-                                !initialUserAgent.isNullOrBlank() -> initialUserAgent
-                                else -> settings.userAgentString
+                            if (!googleFlow && !initialUserAgent.isNullOrBlank()) {
+                                settings.userAgentString = initialUserAgent
                             }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -393,17 +473,9 @@ fun EchoWebViewLoginDialog(
                                         }
                                     }
                                     val u = url ?: return
-                                    if (spotifyFlow && isGoogleAuthUrl(u)) {
-                                        googleBlocked = true
-                                        loading = false
-                                        view?.stopLoading()
-                                        return
-                                    }
                                     if (request.stopUrlRegex.containsMatchIn(u)) {
                                         completingSignIn = true
                                         if (OAuthCallbackLogic.isLoopbackCallback(u)) {
-                                            // Nothing listens on the loopback port;
-                                            // intercept instead of loading it.
                                             view?.stopLoading()
                                         }
                                         if (request !is WebViewRequest.Evaluate) {
@@ -425,6 +497,21 @@ fun EchoWebViewLoginDialog(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     loading = false
                                     val u = url ?: return
+                                    if (googleFlow && GoogleAuthLogic.isGoogleAuthUrl(u)) {
+                                        // Detect Google's "browser or app may
+                                        // not be secure" block page and offer
+                                        // the cookie-paste route.
+                                        view?.evaluateJavascript(
+                                            "(document.body ? document.body.innerText : '').slice(0, 4000)"
+                                        ) { raw ->
+                                            val text = raw
+                                                ?.removeSurrounding("\"")
+                                                ?.replace("\\n", " ")
+                                            if (GoogleAuthLogic.looksLikeBlockedPage(text)) {
+                                                googleBlocked = true
+                                            }
+                                        }
+                                    }
                                     tryComplete(view, u, allowEval = true)
                                 }
 
@@ -438,8 +525,6 @@ fun EchoWebViewLoginDialog(
                                     if (OAuthCallbackLogic.isLoopbackCallback(failedUrl) ||
                                         request.stopUrlRegex.containsMatchIn(failedUrl)
                                     ) {
-                                        // Expected: the callback is intercepted,
-                                        // not loaded. Completion is in progress.
                                         return
                                     }
                                     if (resourceRequest?.isForMainFrame == true) {
@@ -470,13 +555,6 @@ fun EchoWebViewLoginDialog(
                                     resourceRequest: WebResourceRequest?
                                 ): Boolean {
                                     val u = resourceRequest?.url?.toString() ?: return false
-                                    if (spotifyFlow && isGoogleAuthUrl(u)) {
-                                        // Google blocks OAuth inside embedded WebViews. Stop the
-                                        // navigation and explain how to sign in instead.
-                                        loading = false
-                                        googleBlocked = true
-                                        return true
-                                    }
                                     if (request is WebViewRequest.Headers &&
                                         request.interceptUrlRegex.containsMatchIn(u)
                                     ) {
@@ -486,9 +564,6 @@ fun EchoWebViewLoginDialog(
                                     if (request.stopUrlRegex.containsMatchIn(u)) {
                                         completingSignIn = true
                                         if (OAuthCallbackLogic.shouldSkipCookieGate(u)) {
-                                            // OAuth callback (e.g. 127.0.0.1): hand
-                                            // code/state to the extension and do
-                                            // not let the WebView load the URL.
                                             tryComplete(view, u, allowEval = false)
                                             return true
                                         }
@@ -516,27 +591,27 @@ fun EchoWebViewLoginDialog(
 
                         val initialUrl = request.initialUrl.url
                         val inlineHtml = decodeDataHtmlUrl(initialUrl)
-                        if (inlineHtml != null) {
-                            // Extension login pages written as inline HTML.
-                            val baseUrl = if (spotifyFlow) {
-                                "https://accounts.spotify.com/"
-                            } else {
-                                "https://example.com/"
+                        when {
+                            inlineHtml != null -> {
+                                webView.loadDataWithBaseURL(
+                                    "https://example.com/", inlineHtml, "text/html", "utf-8", null
+                                )
                             }
-                            webView.loadDataWithBaseURL(baseUrl, inlineHtml, "text/html", "utf-8", null)
-                        } else {
-                            val extraHeaders = if (initialUrl.startsWith("http", ignoreCase = true)) {
-                                request.initialUrl.headers.filterKeys {
-                                    !it.equals("User-Agent", ignoreCase = true)
+                            googleFlow && GoogleAuthLogic.isGoogleAuthUrl(initialUrl) -> {
+                                webView.loadUrl(GOOGLE_YOUTUBE_LOGIN_URL)
+                            }
+                            else -> {
+                                val extraHeaders = if (initialUrl.startsWith("http", ignoreCase = true)) {
+                                    request.initialUrl.headers.filterKeys {
+                                        !it.equals("User-Agent", ignoreCase = true)
+                                    }
+                                } else {
+                                    emptyMap()
                                 }
-                            } else {
-                                emptyMap()
+                                webView.loadUrl(initialUrl, extraHeaders)
                             }
-                            webView.loadUrl(initialUrl, extraHeaders)
                         }
 
-                        // Wrap the WebView in a FrameLayout with explicit match-parent layout params.
-                        // Compose interop can otherwise measure WebView wrongly and leave it blank.
                         FrameLayout(ctx).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -588,28 +663,23 @@ fun EchoWebViewLoginDialog(
                                     onClick = {
                                         loadError = null
                                         loading = true
-                                        val view = webViewRef.value ?: return@GlassButton
-                                        val url = request.initialUrl.url
-                                        val html = decodeDataHtmlUrl(url)
-                                        if (html != null) {
-                                            val baseUrl =
-                                                if (spotifyFlow) {
-                                                    "https://accounts.spotify.com/"
-                                                } else {
-                                                    "https://example.com/"
-                                                }
-                                            view.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", null)
-                                        } else {
-                                            view.reload()
-                                        }
+                                        webViewRef.value?.reload()
                                     }
                                 )
+                                if (request is WebViewRequest.Cookie) {
+                                    Spacer(modifier = Modifier.height(GungunSpacing.xs))
+                                    GlassButton(
+                                        text = "Cookie paste karke login karo",
+                                        primary = false,
+                                        onClick = { showCookiePaste = true }
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                googleBlocked.takeIf { it }?.let {
+                if (googleBlocked && !showCookiePaste) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -626,42 +696,48 @@ fun EchoWebViewLoginDialog(
                                 )
                             ) {
                                 Text(
-                                    text = "Google sign-in does not work in apps",
+                                    text = "Google ne app ke andar login roka",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = palette.primaryText,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(GungunSpacing.xs))
                                 Text(
-                                    text = "Google blocks its sign-in page inside apps. Go back and sign in with your Spotify email and password instead. If your Spotify account was made with Google, first set a password at spotify.com/password-reset.",
+                                    text = "Koi baat nahi — cookie paste wala rasta pakka kaam " +
+                                        "karta hai. Browser me YouTube Music login karke cookie " +
+                                        "copy karo, yahan paste karo, login ho jayega. " +
+                                        "Steps agli screen par hain.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.secondaryText,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(GungunSpacing.md))
                                 GlassButton(
-                                    text = "Back to sign in",
+                                    text = "Cookie paste karke login karo",
                                     primary = true,
+                                    onClick = { showCookiePaste = true }
+                                )
+                                Spacer(modifier = Modifier.height(GungunSpacing.xs))
+                                GlassButton(
+                                    text = "Cookies clear karke dobara try karo",
+                                    primary = false,
                                     onClick = {
                                         googleBlocked = false
                                         loading = true
-                                        val view = webViewRef.value
-                                        if (view != null && view.canGoBack()) view.goBack()
+                                        // Only Google/YouTube cookies: other
+                                        // sources stay signed in.
+                                        clearGoogleYouTubeCookies()
+                                        webViewRef.value?.loadUrl(GOOGLE_YOUTUBE_LOGIN_URL)
                                     }
                                 )
                                 Spacer(modifier = Modifier.height(GungunSpacing.xs))
                                 GlassButton(
-                                    text = "Open password reset page",
+                                    text = "Wapas jao",
                                     primary = false,
                                     onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    Uri.parse("https://www.spotify.com/password-reset")
-                                                )
-                                            )
-                                        }
+                                        googleBlocked = false
+                                        val view = webViewRef.value
+                                        if (view != null && view.canGoBack()) view.goBack()
                                     }
                                 )
                             }
@@ -669,9 +745,91 @@ fun EchoWebViewLoginDialog(
                     }
                 }
 
-                // Covers the external website as soon as post-login redirect hits stopUrlRegex,
-                // returning the user directly back into Stereo.
-                if (completingSignIn) {
+                if (showCookiePaste) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.background)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = GungunSpacing.lg, vertical = GungunSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(GungunSpacing.sm)
+                        ) {
+                            Text(
+                                text = "Cookie paste karke login karo",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = palette.primaryText
+                            )
+                            Text(
+                                text = "Phone par steps:\n" +
+                                    "1. Play Store se Firefox browser install karo.\n" +
+                                    "2. Firefox me music.youtube.com kholo aur Google account se login karo.\n" +
+                                    "3. Firefox menu (⋮) → Extensions → Cookie-Editor add karo " +
+                                    "(Christophe Gagnier wala hi lena).\n" +
+                                    "4. music.youtube.com tab par ⋮ → Extensions → Cookie-Editor → " +
+                                    "Export → Header String. Cookie copy ho jayegi.\n" +
+                                    "5. Yahan neeche paste karke Login dabao. Text me SAPISID= dikhna chahiye.\n\n" +
+                                    "PC hai toh: Chrome me music.youtube.com login → F12 → Network → " +
+                                    "koi request → Headers me cookie copy karke yahan paste karo.\n\n" +
+                                    "⚠️ Cookie password jaisi hai — kisi ko mat bhejo, screenshot mat lo. " +
+                                    "Login ke baad clipboard clear kar do.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.secondaryText
+                            )
+                            OutlinedTextField(
+                                value = cookiePasteText,
+                                onValueChange = {
+                                    cookiePasteText = it
+                                    cookiePasteError = null
+                                },
+                                label = { Text("Cookie yahan paste karo") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp),
+                                minLines = 4
+                            )
+                            cookiePasteError?.let { error ->
+                                Text(
+                                    text = error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.error
+                                )
+                            }
+                            if (cookiePasteBusy) {
+                                CircularProgressIndicator(color = palette.accent)
+                            }
+                            GlassButton(
+                                text = "Login karo",
+                                primary = true,
+                                onClick = { if (!cookiePasteBusy) submitPastedCookies() }
+                            )
+                            GlassButton(
+                                text = "Browser me music.youtube.com kholo",
+                                primary = false,
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://music.youtube.com/")
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                            GlassButton(
+                                text = "Wapas jao",
+                                primary = false,
+                                onClick = { showCookiePaste = false }
+                            )
+                        }
+                    }
+                }
+
+                if (completingSignIn && !googleBlocked && !showCookiePaste) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
