@@ -237,7 +237,6 @@ class ExtensionManager(
     private suspend fun purgeRemovedSources() {
         val entities = runCatching { dao.getAll() }.getOrDefault(emptyList())
         for (entity in entities.filter { RemovedSources.isRemovedId(it.id) }) {
-            runCatching { dao.delete(entity.id) }
             runCatching {
                 val pkg = File(extDir, entity.fileName)
                 if (pkg.exists()) { pkg.setWritable(true); pkg.delete() }
@@ -252,6 +251,9 @@ class ExtensionManager(
                 SecureCredentialStore.clearForExtension(context.applicationContext, entity.id)
             }
             quarantineReasons.remove(entity.id)
+            // Row deleted last: if the process dies mid-purge, the next
+            // launch still finds the record and retries the cleanup.
+            runCatching { dao.delete(entity.id) }
         }
         // Also clear the removed source's WebView cookies, if any survive.
         runCatching {
@@ -259,7 +261,10 @@ class ExtensionManager(
             for (origin in RemovedSources.COOKIE_ORIGINS) {
                 cm.getCookie(origin).orEmpty().split(";").forEach { pair ->
                     val name = pair.substringBefore('=').trim()
-                    if (name.isNotEmpty()) cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                    if (name.isNotEmpty()) {
+                        cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                        cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=.spotify.com")
+                    }
                 }
             }
             cm.flush()
@@ -281,7 +286,17 @@ class ExtensionManager(
         )
         val installedIds = _extensions.value.map { it.id.lowercase() }.toSet()
         val missing = defaults.filter { it.first.lowercase() !in installedIds }
-        if (missing.isEmpty()) return "Default sources ready."
+        if (missing.isEmpty()) {
+            val quarantinedDefaults = _extensions.value.filter {
+                it.quarantined && defaults.any { d -> d.first.equals(it.id, ignoreCase = true) }
+            }
+            return if (quarantinedDefaults.isEmpty()) {
+                "Default sources ready."
+            } else {
+                "Default source quarantined hai — Sources list me uska reason " +
+                    "dekho aur repair/remove karke phir install karo."
+            }
+        }
         val failures = mutableListOf<String>()
         for ((expectedId, label, url) in missing) {
             onStatus("Installing $label source…")

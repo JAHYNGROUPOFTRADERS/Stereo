@@ -208,6 +208,16 @@ class GungunViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val defaultsReady = ExtensionManager.DEFAULT_SOURCE_ID in usableIds &&
                     ExtensionManager.YOUTUBE_SOURCE_ID in usableIds
+                // Persist the fallback when the saved source is gone (e.g.
+                // the removed Spotify source after upgrade), otherwise the
+                // next settings emission restores the dead ID.
+                if (_settingsLoaded.value && preferred !in usableIds &&
+                    resolvedActive in usableIds && resolvedActive != preferred
+                ) {
+                    viewModelScope.launch {
+                        preferences.setActiveSourceId(resolvedActive)
+                    }
+                }
                 _onlineState.update {
                     it.copy(
                         extensions = installed,

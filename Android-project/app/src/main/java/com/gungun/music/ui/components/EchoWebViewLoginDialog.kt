@@ -268,7 +268,7 @@ fun EchoWebViewLoginDialog(
                             .onFailure { err ->
                                 inFlight = false
                                 completingSignIn = false
-                                onError(err.message ?: "Sign-in failed.")
+                                if (!completed) onError(err.message ?: "Sign-in failed.")
                             }
                         return@launch
                     }
@@ -298,8 +298,11 @@ fun EchoWebViewLoginDialog(
                         .onFailure { err ->
                             inFlight = false
                             completingSignIn = false
+                            if (completed) return@onFailure
+                            // Google flow: keep the cookie-paste fallback
+                            // open; onError would close the whole dialog.
                             if (googleFlow) googleBlocked = true
-                            onError(err.message ?: "Sign-in failed.")
+                            else onError(err.message ?: "Sign-in failed.")
                         }
                 }
             }
@@ -313,7 +316,7 @@ fun EchoWebViewLoginDialog(
                         .onFailure { err ->
                             inFlight = false
                             completingSignIn = false
-                            onError(err.message ?: "Sign-in failed.")
+                            if (!completed) onError(err.message ?: "Sign-in failed.")
                         }
                 }
             }
@@ -332,7 +335,7 @@ fun EchoWebViewLoginDialog(
                             .onFailure { err ->
                                 inFlight = false
                                 completingSignIn = false
-                                onError(err.message ?: "Sign-in failed.")
+                                if (!completed) onError(err.message ?: "Sign-in failed.")
                             }
                     }
                 }

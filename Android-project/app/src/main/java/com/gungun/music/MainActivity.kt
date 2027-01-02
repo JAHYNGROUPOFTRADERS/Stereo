@@ -236,7 +236,7 @@ private fun GungunAppRoot(viewModel: GungunViewModel) {
         var showNowPlaying by remember { mutableStateOf(false) }
         var trackMenuTarget by remember { mutableStateOf<Track?>(null) }
 
-        val contentBottomPadding = if (playback.currentTrack != null) 168.dp else 96.dp
+        val contentBottomPadding = if (playback.currentTrack != null) 188.dp else 116.dp
 
         GungunBackground {
             Box(modifier = Modifier.fillMaxSize()) {
