@@ -81,6 +81,39 @@ private const val GOOGLE_YOUTUBE_LOGIN_URL =
         "&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
 /**
+ * Expires only the Google/YouTube session cookies in the WebView jar, so
+ * retrying YouTube sign-in does not sign the user out of other installed
+ * cookie-authenticated sources. CookieManager cannot enumerate cookies, so
+ * the known Google auth cookie names are expired on each Google/YouTube
+ * host (host-only and domain variants).
+ */
+private fun clearGoogleYouTubeCookies() {
+    val cm = CookieManager.getInstance()
+    val names = listOf(
+        "SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "APISID",
+        "SID", "__Secure-3PSID", "__Secure-1PSID", "HSID", "SSID",
+        "LOGIN_INFO", "SIDCC", "__Secure-3PSIDCC", "__Secure-1PSIDCC",
+        "LSID", "ACCOUNT_CHOOSER", "GAPS", "OTZ", "NID", "CONSENT",
+        "VISITOR_INFO1_LIVE", "PREF", "YSC", "DEVICE_INFO"
+    )
+    val hosts = listOf(
+        "https://accounts.google.com", "https://www.google.com",
+        "https://music.youtube.com", "https://www.youtube.com",
+        "https://youtube.com"
+    )
+    val domains = listOf(".google.com", ".youtube.com")
+    for (host in hosts) {
+        for (name in names) {
+            cm.setCookie(host, "$name=; Max-Age=0; Path=/")
+            for (domain in domains) {
+                cm.setCookie(host, "$name=; Max-Age=0; Path=/; Domain=$domain")
+            }
+        }
+    }
+    cm.flush()
+}
+
+/**
  * Decodes an inline `data:text/html` URL (base64 or URL-encoded) into plain HTML.
  * WebView can block top-level navigations to `data:` URLs on some versions, so the dialog
  * loads this HTML with [WebView.loadDataWithBaseURL] instead of [WebView.loadUrl].
@@ -688,11 +721,10 @@ fun EchoWebViewLoginDialog(
                                     onClick = {
                                         googleBlocked = false
                                         loading = true
-                                        val cm = CookieManager.getInstance()
-                                        cm.removeAllCookies {
-                                            cm.flush()
-                                            webViewRef.value?.loadUrl(GOOGLE_YOUTUBE_LOGIN_URL)
-                                        }
+                                        // Only Google/YouTube cookies: other
+                                        // sources stay signed in.
+                                        clearGoogleYouTubeCookies()
+                                        webViewRef.value?.loadUrl(GOOGLE_YOUTUBE_LOGIN_URL)
                                     }
                                 )
                                 Spacer(modifier = Modifier.height(GungunSpacing.xs))

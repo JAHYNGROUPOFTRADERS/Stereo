@@ -162,16 +162,15 @@ object CookiePasteLogic {
         if (text.isEmpty()) return null
         val pairs = LinkedHashMap<String, String>()
         if (text.startsWith("[") || text.startsWith("{")) {
-            // Cookie-Editor JSON export: pull every "name"/"value" pair.
-            val entry = Regex(
-                "\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"value\"\\s*:\\s*\"([^\"]*)\""
-            )
-            val reversed = Regex(
-                "\"value\"\\s*:\\s*\"([^\"]*)\"\\s*,\\s*\"name\"\\s*:\\s*\"([^\"]+)\""
-            )
-            entry.findAll(text).forEach { pairs[it.groupValues[1].trim()] = it.groupValues[2] }
-            if (pairs.isEmpty()) {
-                reversed.findAll(text).forEach { pairs[it.groupValues[2].trim()] = it.groupValues[1] }
+            // Cookie-Editor JSON export: parse each cookie object on its own
+            // so extra fields (domain, path, secure, ...) between "name" and
+            // "value", or either field order, still parse correctly.
+            val nameField = Regex("\"name\"\\s*:\\s*\"([^\"]+)\"")
+            val valueField = Regex("\"value\"\\s*:\\s*\"([^\"]*)\"")
+            Regex("\\{[^{}]*\\}").findAll(text).forEach { obj ->
+                val name = nameField.find(obj.value)?.groupValues?.get(1)?.trim()
+                val value = valueField.find(obj.value)?.groupValues?.get(1)
+                if (!name.isNullOrEmpty() && value != null) pairs[name] = value
             }
         } else {
             // Raw header, optionally with a leading "Cookie:" label or

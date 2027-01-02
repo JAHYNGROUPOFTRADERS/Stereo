@@ -114,6 +114,17 @@ class ExtensionLogicTest {
     }
 
     @Test
+    fun cookiePaste_cookieEditorJsonWithFieldsBetweenNameAndValue() {
+        // Real Cookie-Editor exports put domain/path/secure between the
+        // name and value fields, and field order is not guaranteed.
+        val json = """[{"domain":".youtube.com","name":"SAPISID","path":"/","secure":true,"value":"xyz123"},
+            {"value":"abc","hostOnly":false,"name":"SID","domain":".youtube.com"}]"""
+        val normalized = CookiePasteLogic.normalize(json)
+        assertEquals("SAPISID=xyz123; SID=abc", normalized)
+        assertTrue(CookiePasteLogic.hasSapisid(normalized))
+    }
+
+    @Test
     fun cookiePaste_rejectsMissingSapisid() {
         // __Secure-3PAPISID alone is not enough for the YouTube source.
         val normalized = CookiePasteLogic.normalize("__Secure-3PAPISID=zzz; SID=abc")

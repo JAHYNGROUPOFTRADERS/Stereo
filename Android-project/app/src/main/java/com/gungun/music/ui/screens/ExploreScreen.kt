@@ -911,8 +911,13 @@ fun ExploreScreen(
                             color = palette.primaryText
                         )
                         if (!onlineState.defaultSourcesInstalling &&
-                            onlineState.extensions.none {
-                                it.id == ExtensionManager.DEFAULT_SOURCE_ID && !it.quarantined
+                            listOf(
+                                ExtensionManager.DEFAULT_SOURCE_ID,
+                                ExtensionManager.YOUTUBE_SOURCE_ID
+                            ).any { wantedId ->
+                                onlineState.extensions.none {
+                                    it.id == wantedId && !it.quarantined
+                                }
                             }
                         ) {
                             GlassButton(
